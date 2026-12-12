@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 from pqguard.cbom import build_cbom_report
+from pqguard.migrator import build_migration, plan_to_dict
 from pqguard.prober import parse_target, probe_tls
 from pqguard.sarif import build_sarif_report
 from pqguard.scanner import scan_path
@@ -49,6 +50,28 @@ def _build_parser() -> argparse.ArgumentParser:
         "--output",
         help="Write SARIF output to file instead of stdout.",
     )
+
+    migrate_parser = subparsers.add_parser(
+        "migrate",
+        help="Generate PQC migration diffs or apply safe remediations.",
+    )
+    migrate_parser.add_argument("path", help="Target file or directory path to migrate.")
+    migrate_parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="Apply generated patches to target files in place.",
+    )
+    migrate_parser.add_argument(
+        "--format",
+        choices=["diff", "json"],
+        default="diff",
+        help="Output format (default: diff).",
+    )
+    migrate_parser.add_argument(
+        "-o",
+        "--output",
+        help="Write migration output to file instead of stdout.",
+    )
     return parser
 
 
@@ -84,6 +107,31 @@ def main(argv: list[str] | None = None) -> int:
 
         sarif_report = build_sarif_report(f"{host}:{port}", [probe_result])
         _write_output(json.dumps(sarif_report.sarif_json, indent=2), args.output)
+        return 0
+
+    if args.command == "migrate":
+        target = Path(args.path)
+        if not target.exists():
+            print(f"Error: path not found: {args.path}", file=sys.stderr)
+            return 1
+
+        findings = scan_path(target)
+        plan, diff_text = build_migration(findings, apply=args.apply)
+        if args.format == "json":
+            _write_output(
+                json.dumps(plan_to_dict(plan, applied=args.apply), indent=2),
+                args.output,
+            )
+            return 0
+
+        _write_output(diff_text, args.output)
+        for patch in plan.patches:
+            for warning in patch.warnings:
+                print(
+                    f"[warning] {patch.file_path}:{patch.line_number} "
+                    f"({patch.original_primitive} -> {patch.target_pqc_algorithm}): {warning}",
+                    file=sys.stderr,
+                )
         return 0
 
     return 1
