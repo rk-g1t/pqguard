@@ -1,0 +1,44 @@
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any
+
+
+class Language(str, Enum):
+    PYTHON = "python"
+    C = "c"
+    CPP = "cpp"
+    RUST = "rust"
+
+
+class PrimitiveType(str, Enum):
+    PKE = "pke"
+    SIGNATURE = "signature"
+    KEY_AGREE = "key-agree"
+    HASH = "hash"
+
+
+class QuantumRisk(str, Enum):
+    CRITICAL = "critical"
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+
+
+@dataclass(frozen=True)
+class CryptoFinding:
+    file_path: str
+    line_number: int
+    language: Language
+    algorithm: str
+    primitive_type: PrimitiveType
+    quantum_risk: QuantumRisk
+    symbol: str
+    recommendation: str
+
+
+@dataclass
+class CBOMReport:
+    target_path: str
+    findings: list[CryptoFinding] = field(default_factory=list)
+    quantum_risk_score: float = 0.0
+    bom_json: dict[str, Any] = field(default_factory=dict)
