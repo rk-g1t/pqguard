@@ -42,3 +42,30 @@ class CBOMReport:
     findings: list[CryptoFinding] = field(default_factory=list)
     quantum_risk_score: float = 0.0
     bom_json: dict[str, Any] = field(default_factory=dict)
+
+
+class ProbeSeverity(str, Enum):
+    CRITICAL = "critical"
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+    NONE = "none"
+
+
+@dataclass(frozen=True)
+class TLSProbeResult:
+    host: str
+    port: int
+    tls_version: str
+    negotiated_group: str
+    cipher_suite: str
+    pqc_hybrid_supported: bool
+    classical_fallback_detected: bool
+    severity: ProbeSeverity
+
+
+@dataclass
+class SARIFReport:
+    target: str
+    results: list[TLSProbeResult] = field(default_factory=list)
+    sarif_json: dict[str, Any] = field(default_factory=dict)
