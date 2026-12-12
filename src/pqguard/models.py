@@ -69,3 +69,27 @@ class SARIFReport:
     target: str
     results: list[TLSProbeResult] = field(default_factory=list)
     sarif_json: dict[str, Any] = field(default_factory=dict)
+
+
+class MigrationConfidence(str, Enum):
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+
+
+@dataclass
+class MigrationPatch:
+    file_path: str
+    line_number: int
+    original_primitive: str
+    target_pqc_algorithm: str
+    unified_diff: str
+    confidence: MigrationConfidence
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass
+class MigrationPlan:
+    findings_analyzed: int
+    patches: list[MigrationPatch] = field(default_factory=list)
+    skipped_findings: list[CryptoFinding] = field(default_factory=list)
