@@ -4,6 +4,11 @@ import sys
 from pathlib import Path
 
 from pqguard.cbom import build_cbom_report
+from pqguard.dashboard import (
+    build_dashboard_summary,
+    serve_dashboard,
+    write_html_report,
+)
 from pqguard.migrator import build_migration, plan_to_dict
 from pqguard.prober import parse_target, probe_tls
 from pqguard.sarif import build_sarif_report
@@ -72,6 +77,61 @@ def _build_parser() -> argparse.ArgumentParser:
         "--output",
         help="Write migration output to file instead of stdout.",
     )
+
+    dashboard_parser = subparsers.add_parser(
+        "dashboard",
+        help="Start a local web dashboard aggregating CBOM, TLS probe, and migration diffs.",
+    )
+    dashboard_parser.add_argument("path", help="Target file or directory path to analyze.")
+    dashboard_parser.add_argument(
+        "--host",
+        action="append",
+        dest="hosts",
+        default=[],
+        help="TLS endpoint host or host:port to probe (repeatable).",
+    )
+    dashboard_parser.add_argument(
+        "--port",
+        type=int,
+        default=8501,
+        help="Local HTTP port to serve the dashboard on (default: 8501).",
+    )
+    dashboard_parser.add_argument(
+        "--bind",
+        default="127.0.0.1",
+        help="Local address to bind the dashboard server to (default: 127.0.0.1).",
+    )
+    dashboard_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=5.0,
+        help="TLS probe timeout in seconds (default: 5.0).",
+    )
+
+    report_parser = subparsers.add_parser(
+        "report",
+        help="Export a standalone self-contained HTML PQC readiness report.",
+    )
+    report_parser.add_argument("path", help="Target file or directory path to analyze.")
+    report_parser.add_argument(
+        "--host",
+        action="append",
+        dest="hosts",
+        default=[],
+        help="TLS endpoint host or host:port to probe (repeatable).",
+    )
+    report_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=5.0,
+        help="TLS probe timeout in seconds (default: 5.0).",
+    )
+    report_parser.add_argument(
+        "-o",
+        "--output",
+        default="pqguard-report.html",
+        help="Output HTML file path (default: pqguard-report.html).",
+    )
     return parser
 
 
@@ -132,6 +192,39 @@ def main(argv: list[str] | None = None) -> int:
                     f"({patch.original_primitive} -> {patch.target_pqc_algorithm}): {warning}",
                     file=sys.stderr,
                 )
+        return 0
+
+    if args.command in ("dashboard", "report"):
+        target = Path(args.path)
+        if not target.exists():
+            print(f"Error: path not found: {args.path}", file=sys.stderr)
+            return 1
+
+        if args.command == "dashboard" and not (0 <= args.port <= 65535):
+            print(f"Error: invalid port: {args.port}", file=sys.stderr)
+            return 1
+
+        try:
+            summary = build_dashboard_summary(
+                target, hosts=args.hosts, timeout=args.timeout
+            )
+        except (ValueError, OSError) as exc:
+            print(f"Error building dashboard summary: {exc}", file=sys.stderr)
+            return 1
+
+        if args.command == "report":
+            dest = write_html_report(summary, args.output)
+            print(f"Wrote PQGuard report to {dest}")
+            return 0
+
+        serve_dashboard(
+            summary,
+            host=args.bind,
+            port=args.port,
+            refresh_callback=lambda: build_dashboard_summary(
+                target, hosts=args.hosts, timeout=args.timeout
+            ),
+        )
         return 0
 
     return 1

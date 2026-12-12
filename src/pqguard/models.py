@@ -93,3 +93,17 @@ class MigrationPlan:
     findings_analyzed: int
     patches: list[MigrationPatch] = field(default_factory=list)
     skipped_findings: list[CryptoFinding] = field(default_factory=list)
+
+
+@dataclass
+class DashboardSummary:
+    target_path: str
+    probed_hosts: list[str] = field(default_factory=list)
+    quantum_risk_score: float = 0.0
+    total_findings: int = 0
+    high_risk_count: int = 0
+    tls_hybrid_count: int = 0
+    patchable_count: int = 0
+    cbom_report: CBOMReport | None = None
+    sarif_report: SARIFReport | None = None
+    migration_plan: MigrationPlan | None = None
