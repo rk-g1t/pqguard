@@ -33,3 +33,12 @@ jobs:
         run: |
           pqguard scan tests/fixtures --format cbom
           pqguard report tests/fixtures --output /tmp/report.html
+
+      - name: Self-scan src/ CBOM
+        run: pqguard scan src/ --format cbom > pqguard-cbom.json
+
+      - name: Upload CBOM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pqguard-cbom-${{ matrix.python-version }}
+          path: pqguard-cbom.json
