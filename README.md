@@ -16,3 +16,63 @@ PQGuard inventories quantum-vulnerable primitives across source repositories, ve
 | `prober` | `src/pqguard/prober.py`, `sarif.py` | Sends TLS 1.3 `ClientHello` probes offering `X25519MLKEM768` and hybrid groups to detect silent classical fallback. | SARIF v2.1.0 JSON |
 | `migrator` | `src/pqguard/migrator.py` | Plans and formats dry-run or `--apply` patches targeting `ML-KEM-768`, `ML-DSA-65`, `liboqs`, and `SHA-256` with ABI warnings. | Unified diff / JSON plan |
 | `dashboard` | `src/pqguard/dashboard.py`, `cli.py` | Aggregates CBOM, TLS probe, Quantum Risk Score, and migration diffs into a local HTTP server or static HTML file. | Live web UI / HTML report |
+
+## Installation
+
+Requires Python 3.10 or newer.
+
+```bash
+pip install -e .
+```
+
+To install test dependencies and run the test suite:
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+## CLI Quickstart
+
+### Scan source code (CycloneDX 1.6 CBOM)
+
+```bash
+pqguard scan tests/fixtures/ --format cbom -o cbom.json
+```
+
+### Probe live TLS 1.3 endpoints (SARIF v2.1.0)
+
+```bash
+pqguard probe pq.cloudflareresearch.com:443 --format sarif -o probe.sarif
+```
+
+### Generate PQC migration diffs (Unified diff / JSON)
+
+Preview unified diffs without modifying files:
+
+```bash
+pqguard migrate tests/fixtures/vuln_python.py --format diff
+```
+
+Export a JSON migration plan or apply patches in place:
+
+```bash
+pqguard migrate ./src --format json -o migration-plan.json
+pqguard migrate ./src --apply
+```
+
+### Launch local dashboard
+
+Start the local web UI on `http://127.0.0.1:8501` combining AST scan findings, TLS probes, and migration diffs (`--host` is repeatable):
+
+```bash
+pqguard dashboard tests/fixtures/ --host pq.cloudflareresearch.com --port 8501
+```
+
+### Export standalone HTML report
+
+Generate a single self-contained HTML report (`pqguard-report.html` by default):
+
+```bash
+pqguard report tests/fixtures/ --host pq.cloudflareresearch.com -o pqguard-report.html
+```
