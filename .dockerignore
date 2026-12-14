@@ -1,0 +1,13 @@
+.git
+.venv
+__pycache__
+tests
+benchmarks
+wiki
+raw
+.agents
+AGENTS.md
+SPEC.md
+.slop-chop.json
+litellm_config.yaml
+.env
