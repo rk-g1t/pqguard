@@ -579,6 +579,14 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       return `<span class="badge badge-${esc(norm)}">${esc(norm)}</span>`;
     }
 
+    function classificationBadge(classification) {
+      const val = String(classification || "SIGNATURE_MIGRATION");
+      let cls = "info";
+      if (val === "KEY_REWRAP_ELIGIBLE") cls = "pass";
+      else if (val === "FULL_REENCRYPT_REQUIRED") cls = "critical";
+      return `<span class="badge badge-${cls}">${esc(val)}</span>`;
+    }
+
     function downloadJson(filename, obj) {
       const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
@@ -822,7 +830,15 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
       panel.innerHTML = `
         <div class="toolbar">
-          <input id="diff-search" type="search" placeholder="Filter diffs by file, primitive, or target algorithm...">
+          <input id="diff-search" type="search" placeholder="Filter diffs by file, primitive, classification, or target algorithm...">
+          <select id="diff-classification">
+            <option value="">All classifications</option>
+            <option value="KEY_REWRAP_ELIGIBLE">KEY_REWRAP_ELIGIBLE</option>
+            <option value="FULL_REENCRYPT_REQUIRED">FULL_REENCRYPT_REQUIRED</option>
+            <option value="ASYMMETRIC_KEY_EXCHANGE">ASYMMETRIC_KEY_EXCHANGE</option>
+            <option value="SIGNATURE_MIGRATION">SIGNATURE_MIGRATION</option>
+            <option value="HASH_MIGRATION">HASH_MIGRATION</option>
+          </select>
           <select id="diff-confidence">
             <option value="">All confidence levels</option>
             <option value="high">high</option>
@@ -835,11 +851,13 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
       const updateDiffs = () => {
         const q = document.getElementById("diff-search").value.trim().toLowerCase();
+        const cls = document.getElementById("diff-classification").value;
         const conf = document.getElementById("diff-confidence").value;
         const filtered = patches.filter((p) => {
+          if (cls && p.classification !== cls) return false;
           if (conf && p.confidence !== conf) return false;
           if (!q) return true;
-          return `${p.file_path} ${p.original_primitive} ${p.target_pqc_algorithm} ${p.unified_diff}`
+          return `${p.file_path} ${p.original_primitive} ${p.target_pqc_algorithm} ${p.classification || ""} ${(p.symmetric_ciphers || []).join(" ")} ${p.unified_diff}`
             .toLowerCase()
             .includes(q);
         });
@@ -851,6 +869,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
                 &nbsp;<strong>${esc(p.original_primitive)}</strong> &rarr; <strong>${esc(p.target_pqc_algorithm)}</strong>
               </div>
               <div style="display:flex;gap:8px;align-items:center">
+                ${classificationBadge(p.classification)}
                 <span class="badge badge-${p.confidence === "high" ? "pass" : "info"}">${esc(p.confidence)}</span>
                 <button data-copy-idx="${idx}" class="copy-diff-btn">Copy Diff</button>
               </div>
@@ -877,6 +896,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       };
 
       document.getElementById("diff-search").addEventListener("input", updateDiffs);
+      document.getElementById("diff-classification").addEventListener("change", updateDiffs);
       document.getElementById("diff-confidence").addEventListener("change", updateDiffs);
       updateDiffs();
     }

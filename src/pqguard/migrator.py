@@ -7,13 +7,15 @@ from typing import Any
 
 from pqguard.models import (
     CryptoFinding,
+    EnvelopeContext,
     Language,
+    MigrationClassification,
     MigrationConfidence,
     MigrationPatch,
     MigrationPlan,
     PrimitiveType,
 )
-from pqguard.scanner import scan_path
+from pqguard.scanner import detect_envelope_context_from_source, scan_path
 
 
 @dataclass(frozen=True)
@@ -111,14 +113,97 @@ _TARGET_SPECS: dict[str, _TargetSpec] = {
 }
 
 _RSA_KEM_HINTS = ("encrypt", "decrypt", "oaep", "pkcs1_oaep")
+_RSA_SIG_HINTS = ("sign", "pkcs1_15", "pkcs1v15sign", "verify")
 
 
-def _spec_for_finding(finding: CryptoFinding) -> _TargetSpec | None:
+def _classify_finding(
+    finding: CryptoFinding, context: EnvelopeContext
+) -> MigrationClassification:
+    if finding.primitive_type == PrimitiveType.HASH:
+        return MigrationClassification.HASH_MIGRATION
+    if finding.algorithm in {"ECDSA", "DSA"}:
+        return MigrationClassification.SIGNATURE_MIGRATION
+
+    lower_sym = finding.symbol.lower()
     if finding.algorithm == "RSA":
-        lower_sym = finding.symbol.lower()
-        key = "RSA_KEM" if any(h in lower_sym for h in _RSA_KEM_HINTS) else "RSA_SIG"
-        return _TARGET_SPECS[key]
-    return _TARGET_SPECS.get(finding.algorithm)
+        if any(h in lower_sym for h in _RSA_SIG_HINTS):
+            return MigrationClassification.SIGNATURE_MIGRATION
+        if context.weak_ciphers:
+            return MigrationClassification.FULL_REENCRYPT_REQUIRED
+        if context.strong_ciphers:
+            return MigrationClassification.KEY_REWRAP_ELIGIBLE
+        if context.has_asymmetric_encryption or any(h in lower_sym for h in _RSA_KEM_HINTS):
+            return MigrationClassification.FULL_REENCRYPT_REQUIRED
+        return MigrationClassification.SIGNATURE_MIGRATION
+
+    if finding.algorithm in {"ECDH", "DH", "ECC"}:
+        if context.weak_ciphers:
+            return MigrationClassification.FULL_REENCRYPT_REQUIRED
+        if context.strong_ciphers:
+            return MigrationClassification.KEY_REWRAP_ELIGIBLE
+        return MigrationClassification.ASYMMETRIC_KEY_EXCHANGE
+
+    return MigrationClassification.SIGNATURE_MIGRATION
+
+
+def _is_rsa_kem(finding: CryptoFinding, classification: MigrationClassification) -> bool:
+    return classification in {
+        MigrationClassification.KEY_REWRAP_ELIGIBLE,
+        MigrationClassification.FULL_REENCRYPT_REQUIRED,
+    } or any(h in finding.symbol.lower() for h in _RSA_KEM_HINTS)
+
+
+def _spec_for_finding(
+    finding: CryptoFinding,
+    classification: MigrationClassification,
+    context: EnvelopeContext,
+) -> _TargetSpec | None:
+    base_spec: _TargetSpec | None
+    if finding.algorithm == "RSA":
+        key = "RSA_KEM" if _is_rsa_kem(finding, classification) else "RSA_SIG"
+        base_spec = _TARGET_SPECS[key]
+    elif finding.algorithm in {"ECDH", "ECC"} and classification == MigrationClassification.KEY_REWRAP_ELIGIBLE:
+        base_spec = _TargetSpec(
+            target_algorithm="ML-KEM-768",
+            warnings=_TARGET_SPECS[finding.algorithm].warnings,
+        )
+    elif finding.algorithm == "ECC" and classification == MigrationClassification.FULL_REENCRYPT_REQUIRED:
+        base_spec = _TargetSpec(
+            target_algorithm="ML-KEM-768",
+            warnings=_TARGET_SPECS["ECC"].warnings,
+        )
+    else:
+        base_spec = _TARGET_SPECS.get(finding.algorithm)
+
+    if base_spec is None:
+        return None
+
+    extra_warnings: list[str] = []
+    if classification == MigrationClassification.KEY_REWRAP_ELIGIBLE:
+        ciphers_label = ", ".join(context.strong_ciphers)
+        extra_warnings.append(
+            f"KEY_REWRAP_ELIGIBLE ({ciphers_label}): Rotate only the wrapped DEK under ML-KEM-768 "
+            "(fast metadata/header re-wrap, zero bulk payload re-encryption)."
+        )
+    elif classification == MigrationClassification.FULL_REENCRYPT_REQUIRED:
+        if context.weak_ciphers:
+            ciphers_label = ", ".join(context.weak_ciphers)
+            extra_warnings.append(
+                f"FULL_REENCRYPT_REQUIRED (weak symmetric cipher(s): {ciphers_label}): "
+                "Full payload re-encryption to AES-256-GCM or ChaCha20-Poly1305 is required alongside PQC key migration."
+            )
+        else:
+            extra_warnings.append(
+                "FULL_REENCRYPT_REQUIRED (asymmetric encryption without AES-256/ChaCha20-Poly1305 DEK): "
+                "Full payload re-encryption is required alongside PQC key migration."
+            )
+
+    if not extra_warnings:
+        return base_spec
+    return _TargetSpec(
+        target_algorithm=base_spec.target_algorithm,
+        warnings=(*extra_warnings, *base_spec.warnings),
+    )
 
 
 def _replace_call(line: str, func_pattern: str, replacement: str) -> str | None:
@@ -152,7 +237,9 @@ def _replace_call(line: str, func_pattern: str, replacement: str) -> str | None:
     return None
 
 
-def _rewrite_python(line: str, finding: CryptoFinding) -> tuple[str, MigrationConfidence] | None:
+def _rewrite_python(
+    line: str, finding: CryptoFinding, *, rsa_kem: bool = False
+) -> tuple[str, MigrationConfidence] | None:
     alg = finding.algorithm
     if alg in {"MD5", "SHA-1"}:
         if "hashlib.new" in finding.symbol or "Hash.new" in finding.symbol:
@@ -178,7 +265,7 @@ def _rewrite_python(line: str, finding: CryptoFinding) -> tuple[str, MigrationCo
     if alg == "RSA":
         target_call = (
             'oqs.KeyEncapsulation("ML-KEM-768")'
-            if any(h in finding.symbol.lower() for h in _RSA_KEM_HINTS)
+            if rsa_kem
             else 'oqs.Signature("ML-DSA-65")'
         )
         for pat in (
@@ -239,7 +326,9 @@ def _rewrite_python(line: str, finding: CryptoFinding) -> tuple[str, MigrationCo
     return None
 
 
-def _rewrite_c_cpp(line: str, finding: CryptoFinding) -> tuple[str, MigrationConfidence] | None:
+def _rewrite_c_cpp(
+    line: str, finding: CryptoFinding, *, rsa_kem: bool = False
+) -> tuple[str, MigrationConfidence] | None:
     stripped = line.lstrip()
     if stripped.startswith("#include"):
         if finding.algorithm in {"MD5", "SHA-1"}:
@@ -274,7 +363,7 @@ def _rewrite_c_cpp(line: str, finding: CryptoFinding) -> tuple[str, MigrationCon
             ),
             (
                 "OQS_KEM_new(OQS_KEM_alg_ml_kem_768)"
-                if any(h in finding.symbol.lower() for h in _RSA_KEM_HINTS)
+                if rsa_kem
                 else "OQS_SIG_new(OQS_SIG_alg_ml_dsa_65)"
             ),
         ),
@@ -319,7 +408,9 @@ def _rewrite_c_cpp(line: str, finding: CryptoFinding) -> tuple[str, MigrationCon
     return None
 
 
-def _rewrite_rust(line: str, finding: CryptoFinding) -> tuple[str, MigrationConfidence] | None:
+def _rewrite_rust(
+    line: str, finding: CryptoFinding, *, rsa_kem: bool = False
+) -> tuple[str, MigrationConfidence] | None:
     stripped = line.lstrip()
     indent = line[: len(line) - len(stripped)]
     alg = finding.algorithm
@@ -329,7 +420,7 @@ def _rewrite_rust(line: str, finding: CryptoFinding) -> tuple[str, MigrationConf
             return f"{indent}use sha2::{{Digest, Sha256}};", MigrationConfidence.HIGH
         if alg in {"ECDH", "DH"}:
             return f"{indent}use oqs::kem::Kem;", MigrationConfidence.LOW
-        if alg == "RSA" and any(h in finding.symbol.lower() for h in _RSA_KEM_HINTS):
+        if alg == "RSA" and rsa_kem:
             return f"{indent}use oqs::kem::Kem;", MigrationConfidence.LOW
         return f"{indent}use oqs::sig::Sig;", MigrationConfidence.LOW
 
@@ -344,15 +435,16 @@ def _rewrite_rust(line: str, finding: CryptoFinding) -> tuple[str, MigrationConf
     sig_expr = "oqs::sig::Sig::new(oqs::sig::Algorithm::MlDsa65)"
 
     if alg == "RSA":
-        if any(h in finding.symbol.lower() for h in _RSA_KEM_HINTS):
+        target_expr = kem_expr if rsa_kem else sig_expr
+        if rsa_kem:
             updated, count = re.subn(r"\b(?:Pkcs1v15Encrypt|Oaep)\b", f"{kem_expr}.unwrap()", line, count=1)
             if count:
                 return updated, MigrationConfidence.MEDIUM
         for pat in (r"\bRsaPrivateKey::(?:new|generate)\b", r"\bRsaPublicKey::\w+\b"):
-            updated = _replace_call(line, pat, sig_expr)
+            updated = _replace_call(line, pat, target_expr)
             if updated is not None:
                 return updated, MigrationConfidence.MEDIUM
-        updated, count = re.subn(r"\b(?:RsaPrivateKey|RsaPublicKey|Pkcs1v15Sign)\b", f"{sig_expr}.unwrap()", line, count=1)
+        updated, count = re.subn(r"\b(?:RsaPrivateKey|RsaPublicKey|Pkcs1v15Sign)\b", f"{target_expr}.unwrap()", line, count=1)
         if count:
             return updated, MigrationConfidence.MEDIUM
         return None
@@ -392,13 +484,15 @@ def _rewrite_rust(line: str, finding: CryptoFinding) -> tuple[str, MigrationConf
     return None
 
 
-def _rewrite_line(line: str, finding: CryptoFinding) -> tuple[str, MigrationConfidence] | None:
+def _rewrite_line(
+    line: str, finding: CryptoFinding, *, rsa_kem: bool = False
+) -> tuple[str, MigrationConfidence] | None:
     if finding.language == Language.PYTHON:
-        return _rewrite_python(line, finding)
+        return _rewrite_python(line, finding, rsa_kem=rsa_kem)
     if finding.language in {Language.C, Language.CPP}:
-        return _rewrite_c_cpp(line, finding)
+        return _rewrite_c_cpp(line, finding, rsa_kem=rsa_kem)
     if finding.language == Language.RUST:
-        return _rewrite_rust(line, finding)
+        return _rewrite_rust(line, finding, rsa_kem=rsa_kem)
     return None
 
 
@@ -456,20 +550,33 @@ def build_migration(
             skipped.extend(file_findings)
             continue
 
-        raw_text = path.read_text(encoding="utf-8", errors="replace")
+        raw_bytes = path.read_bytes()
+        raw_text = raw_bytes.decode("utf-8", errors="replace")
         orig_bodies, endings = _split_lines_preserve_endings(raw_text)
         current_bodies = list(orig_bodies)
         file_changed = False
+        cached_contexts: dict[Language, EnvelopeContext] = {}
 
         for finding in file_findings:
-            spec = _spec_for_finding(finding)
+            if finding.envelope_context != EnvelopeContext():
+                context = finding.envelope_context
+            else:
+                if finding.language not in cached_contexts:
+                    cached_contexts[finding.language] = detect_envelope_context_from_source(
+                        file_path, raw_bytes, finding.language
+                    )
+                context = cached_contexts[finding.language]
+
+            classification = _classify_finding(finding, context)
+            spec = _spec_for_finding(finding, classification, context)
             line_idx = finding.line_number - 1
             if spec is None or line_idx < 0 or line_idx >= len(orig_bodies):
                 skipped.append(finding)
                 continue
 
+            rsa_kem = _is_rsa_kem(finding, classification)
             orig_line = orig_bodies[line_idx]
-            patch_rewrite = _rewrite_line(orig_line, finding)
+            patch_rewrite = _rewrite_line(orig_line, finding, rsa_kem=rsa_kem)
             if patch_rewrite is None:
                 skipped.append(finding)
                 continue
@@ -482,6 +589,7 @@ def build_migration(
             single_patched_bodies = list(orig_bodies)
             single_patched_bodies[line_idx] = patched_line
             patch_diff = _build_unified_diff(file_path, orig_bodies, single_patched_bodies)
+            symmetric_ciphers = list(dict.fromkeys([*context.weak_ciphers, *context.strong_ciphers]))
 
             patches.append(
                 MigrationPatch(
@@ -492,10 +600,12 @@ def build_migration(
                     unified_diff=patch_diff,
                     confidence=confidence,
                     warnings=list(spec.warnings),
+                    classification=classification,
+                    symmetric_ciphers=symmetric_ciphers,
                 )
             )
 
-            seq_rewrite = _rewrite_line(current_bodies[line_idx], finding)
+            seq_rewrite = _rewrite_line(current_bodies[line_idx], finding, rsa_kem=rsa_kem)
             if seq_rewrite is not None:
                 current_bodies[line_idx] = seq_rewrite[0]
                 file_changed = True
@@ -542,6 +652,8 @@ def plan_to_dict(plan: MigrationPlan, *, applied: bool = False) -> dict[str, Any
                 "target_pqc_algorithm": p.target_pqc_algorithm,
                 "unified_diff": p.unified_diff,
                 "confidence": p.confidence.value,
+                "classification": p.classification.value,
+                "symmetric_ciphers": list(p.symmetric_ciphers),
                 "warnings": list(p.warnings),
             }
             for p in plan.patches
