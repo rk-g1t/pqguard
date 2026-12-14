@@ -72,3 +72,77 @@ def test_cli_scan_cbom_output(capsys):
 def test_cli_scan_missing_path():
     exit_code = main(["scan", str(FIXTURES_DIR / "nonexistent_dir"), "--format", "cbom"])
     assert exit_code == 1
+
+
+def test_python_ignores_attribute_suffix_wildcard_false_positives(tmp_path):
+    target = tmp_path / "custom_wrapper.py"
+    target.write_text(
+        "class Client:\n"
+        "    def run(self, data):\n"
+        "        self.rsa.sign(data)\n"
+        "        self.rsa.encrypt(data)\n"
+        "        self.hashlib.md5(data)\n",
+        encoding="utf-8",
+    )
+    assert scan_file(target) == []
+
+
+def test_python_ignores_shadowed_crypto_imports(tmp_path):
+    target = tmp_path / "shadowed.py"
+    target.write_text(
+        "from hashlib import md5, sha1\n"
+        "\n"
+        "def verify(sha1):\n"
+        "    return sha1(b'x')\n"
+        "\n"
+        "def local_override():\n"
+        "    md5 = lambda data: data\n"
+        "    return md5(b'y')\n"
+        "\n"
+        "def real_digest():\n"
+        "    return sha1(b'z').hexdigest()\n",
+        encoding="utf-8",
+    )
+    findings = scan_file(target)
+    assert len(findings) == 1
+    assert findings[0].algorithm == "SHA-1"
+    assert findings[0].line_number == 11
+
+
+def test_cpp_ignores_non_crypto_string_literals_and_fields(tmp_path):
+    target = tmp_path / "logging.cpp"
+    target.write_text(
+        '#include <stdio.h>\n'
+        '#include <string.h>\n'
+        'struct Metrics { int MD5; int SHA1; };\n'
+        'void log_status(const char *alg, Metrics *m) {\n'
+        '    printf("md5");\n'
+        '    strcmp(alg, "sha1");\n'
+        '    m->MD5 = 1;\n'
+        '    m->SHA1 = 2;\n'
+        '    EVP_get_digestbyname("sha1");\n'
+        '}\n',
+        encoding="utf-8",
+    )
+    findings = scan_file(target)
+    assert len(findings) == 1
+    assert findings[0].algorithm == "SHA-1"
+    assert findings[0].line_number == 9
+
+
+def test_rust_ignores_non_ecdsa_or_pqc_signing_key(tmp_path):
+    target = tmp_path / "pqc_and_ed25519.rs"
+    target.write_text(
+        "use ml_dsa::SigningKey;\n"
+        "use ed25519_dalek::VerifyingKey;\n"
+        "use x25519_dalek::EphemeralSecret;\n"
+        "\n"
+        "pub fn key_ops() {\n"
+        "    let _pqc = ml_dsa::SigningKey::generate();\n"
+        "    let _sk = SigningKey::from_bytes(&[0u8; 32]);\n"
+        "    let _vk = VerifyingKey::from_bytes(&[0u8; 32]);\n"
+        "    let _dh = EphemeralSecret::random();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    assert scan_file(target) == []
