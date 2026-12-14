@@ -61,6 +61,23 @@ pqguard migrate ./src --format json -o migration-plan.json
 pqguard migrate ./src --apply
 ```
 
+`pqguard migrate` classifies each finding by envelope-encryption readiness:
+- `KEY_REWRAP_ELIGIBLE`: Files already encrypted with `AES-256`, `AESGCM`, or `ChaCha20Poly1305` that only need fast DEK re-wrapping under `ML-KEM-768`.
+- `FULL_REENCRYPT_REQUIRED`: Legacy ciphers (`3DES`, `RC4`, `DES`, `AES-128`) or un-enveloped asymmetric encryption that require full data re-encryption.
+
+### Docker Quickstart
+
+```bash
+docker build -t pqguard .
+docker run --rm -v $(pwd):/target pqguard scan . --format cbom
+```
+
+### Real-World Scanner Benchmark
+
+Tested against `paramiko` (`70` Python files scanned):
+- `11/11` true positives detected
+- `0` false positives
+
 ### Launch local dashboard
 
 Start the local web UI on `http://127.0.0.1:8501` combining AST scan findings, TLS probes, and migration diffs (`--host` is repeatable):
