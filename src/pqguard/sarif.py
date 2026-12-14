@@ -1,7 +1,7 @@
 from typing import Any
 
 from pqguard import __version__
-from pqguard.models import SARIFReport, TLSProbeResult
+from pqguard.models import ProbeStatus, SARIFReport, TLSProbeResult
 
 SARIF_SCHEMA_URL = "https://json.schemastore.org/sarif-2.1.0.json"
 
@@ -62,11 +62,87 @@ _RULES: list[dict[str, Any]] = [
             "security-severity": "0.0",
         },
     },
+    {
+        "id": "PQG-TLS-004",
+        "name": "EndpointProbeInconclusive",
+        "shortDescription": {
+            "text": "Endpoint probe timed out or reset before key-exchange support could be determined."
+        },
+        "fullDescription": {
+            "text": "The endpoint did not complete the handshake probe; treat status as inconclusive rather than classical-only until retested."
+        },
+        "help": {
+            "text": "Verify reachability, firewall/middlebox rules, and ClientHello MTU tolerance before retrying.",
+        },
+        "defaultConfiguration": {"level": "warning"},
+        "properties": {
+            "tags": ["security", "cryptography", "post-quantum", "tls"],
+            "security-severity": "4.0",
+        },
+    },
+    {
+        "id": "PQG-SSH-001",
+        "name": "ClassicalSSHKexFallback",
+        "shortDescription": {
+            "text": "SSH endpoint advertises only classical key-exchange algorithms."
+        },
+        "fullDescription": {
+            "text": "The probed SSH server did not advertise hybrid post-quantum key exchange such as mlkem768x25519-sha256 or sntrup761x25519-sha512."
+        },
+        "help": {
+            "text": "Upgrade OpenSSH (9.9+ for mlkem768x25519-sha256) and enable PQ hybrid KEX in sshd_config.",
+        },
+        "defaultConfiguration": {"level": "error"},
+        "properties": {
+            "tags": ["security", "cryptography", "post-quantum", "ssh"],
+            "security-severity": "7.5",
+        },
+    },
+    {
+        "id": "PQG-SSH-002",
+        "name": "PostQuantumSSHKexSupported",
+        "shortDescription": {
+            "text": "SSH endpoint advertises hybrid post-quantum key exchange."
+        },
+        "fullDescription": {
+            "text": "The probed SSH server advertises a post-quantum hybrid KEX algorithm in SSH_MSG_KEXINIT."
+        },
+        "help": {
+            "text": "No action required; SSH endpoint supports post-quantum hybrid KEX.",
+        },
+        "defaultConfiguration": {"level": "note"},
+        "properties": {
+            "tags": ["security", "cryptography", "post-quantum", "ssh"],
+            "security-severity": "0.0",
+        },
+    },
 ]
 
 
 def _classify_result(result: TLSProbeResult) -> tuple[str, str, str, str]:
     endpoint = f"{result.host}:{result.port}"
+    if result.status == ProbeStatus.INCONCLUSIVE:
+        detail = result.error or "handshake failed or timed out"
+        return (
+            "PQG-TLS-004",
+            "warning",
+            "fail",
+            f"{endpoint} ({result.protocol}) probe inconclusive: {detail}.",
+        )
+    if result.protocol == "ssh":
+        if result.pqc_hybrid_supported:
+            return (
+                "PQG-SSH-002",
+                "none",
+                "pass",
+                f"{endpoint} ({result.tls_version}) advertises PQC SSH KEX {result.negotiated_group}.",
+            )
+        return (
+            "PQG-SSH-001",
+            "error",
+            "fail",
+            f"{endpoint} ({result.tls_version}) advertises only classical SSH KEX ({result.negotiated_group}).",
+        )
     if result.pqc_hybrid_supported:
         return (
             "PQG-TLS-003",
@@ -93,6 +169,24 @@ def build_sarif_report(target: str, results: list[TLSProbeResult]) -> SARIFRepor
     sarif_results: list[dict[str, Any]] = []
     for result in results:
         rule_id, level, kind, message = _classify_result(result)
+        props: dict[str, Any] = {
+            "host": result.host,
+            "port": result.port,
+            "protocol": result.protocol,
+            "status": result.status.value if result.status else ProbeStatus.CLASSICAL_FALLBACK.value,
+            "tls_version": result.tls_version,
+            "negotiated_group": result.negotiated_group,
+            "cipher_suite": result.cipher_suite,
+            "pqc_hybrid_supported": result.pqc_hybrid_supported,
+            "classical_fallback_detected": result.classical_fallback_detected,
+            "severity": result.severity.value,
+            "client_hello_bytes": result.client_hello_bytes,
+            "mtu_exceeded": result.mtu_exceeded,
+            "hello_retry_requested": result.hello_retry_requested,
+            "supported_groups": list(result.supported_groups),
+        }
+        if result.error is not None:
+            props["error"] = result.error
         sarif_results.append(
             {
                 "ruleId": rule_id,
@@ -103,7 +197,7 @@ def build_sarif_report(target: str, results: list[TLSProbeResult]) -> SARIFRepor
                     {
                         "physicalLocation": {
                             "artifactLocation": {
-                                "uri": f"tls://{result.host}:{result.port}",
+                                "uri": f"{result.protocol}://{result.host}:{result.port}",
                             }
                         },
                         "logicalLocations": [
@@ -114,16 +208,7 @@ def build_sarif_report(target: str, results: list[TLSProbeResult]) -> SARIFRepor
                         ],
                     }
                 ],
-                "properties": {
-                    "host": result.host,
-                    "port": result.port,
-                    "tls_version": result.tls_version,
-                    "negotiated_group": result.negotiated_group,
-                    "cipher_suite": result.cipher_suite,
-                    "pqc_hybrid_supported": result.pqc_hybrid_supported,
-                    "classical_fallback_detected": result.classical_fallback_detected,
-                    "severity": result.severity.value,
-                },
+                "properties": props,
             }
         )
 

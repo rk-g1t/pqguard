@@ -101,12 +101,17 @@ def summary_to_dict(summary: DashboardSummary) -> dict[str, Any]:
             {
                 "host": r.host,
                 "port": r.port,
+                "protocol": r.protocol,
+                "status": r.status.value if r.status else "classical_fallback",
                 "tls_version": r.tls_version,
                 "negotiated_group": r.negotiated_group,
                 "cipher_suite": r.cipher_suite,
                 "pqc_hybrid_supported": r.pqc_hybrid_supported,
                 "classical_fallback_detected": r.classical_fallback_detected,
                 "severity": r.severity.value,
+                "client_hello_bytes": r.client_hello_bytes,
+                "mtu_exceeded": r.mtu_exceeded,
+                "hello_retry_requested": r.hello_retry_requested,
             }
             for r in tls_results
         ],

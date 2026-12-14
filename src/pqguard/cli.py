@@ -10,7 +10,7 @@ from pqguard.dashboard import (
     write_html_report,
 )
 from pqguard.migrator import build_migration, plan_to_dict
-from pqguard.prober import parse_target, probe_tls
+from pqguard.prober import parse_target, probe_ssh, probe_starttls, probe_tls
 from pqguard.sarif import build_sarif_report
 from pqguard.scanner import scan_path
 
@@ -36,8 +36,20 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Write CBOM output to file instead of stdout.",
     )
 
-    probe_parser = subparsers.add_parser("probe", help="Probe a live TLS endpoint for PQC hybrid key exchange support.")
-    probe_parser.add_argument("target", help="Target host or host:port (default port: 443).")
+    probe_parser = subparsers.add_parser("probe", help="Probe a live TLS, SSH, or STARTTLS endpoint for PQC support.")
+    probe_parser.add_argument("target", help="Target host or host:port (default port: 443/22/587/143).")
+    probe_parser.add_argument(
+        "--protocol",
+        choices=["tls", "ssh", "starttls"],
+        default="tls",
+        help="Transport protocol to probe (default: tls).",
+    )
+    probe_parser.add_argument(
+        "--starttls-mode",
+        choices=["smtp", "imap"],
+        default="smtp",
+        help="STARTTLS handshake mode when --protocol starttls is set (default: smtp).",
+    )
     probe_parser.add_argument(
         "--format",
         choices=["sarif"],
@@ -158,9 +170,21 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "probe":
+        default_port = 443
+        if args.protocol == "ssh":
+            default_port = 22
+        elif args.protocol == "starttls":
+            default_port = 143 if args.starttls_mode == "imap" else 587
         try:
-            host, port = parse_target(args.target)
-            probe_result = probe_tls(host, port=port, timeout=args.timeout)
+            host, port = parse_target(args.target, default_port=default_port)
+            if args.protocol == "ssh":
+                probe_result = probe_ssh(host, port=port, timeout=args.timeout)
+            elif args.protocol == "starttls":
+                probe_result = probe_starttls(
+                    host, port=port, timeout=args.timeout, starttls_protocol=args.starttls_mode
+                )
+            else:
+                probe_result = probe_tls(host, port=port, timeout=args.timeout)
         except (ValueError, OSError) as exc:
             print(f"Error probing {args.target}: {exc}", file=sys.stderr)
             return 1

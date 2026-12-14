@@ -60,6 +60,13 @@ class ProbeSeverity(str, Enum):
     NONE = "none"
 
 
+class ProbeStatus(str, Enum):
+    NEGOTIATED = "negotiated"
+    SUPPORTED = "supported"
+    CLASSICAL_FALLBACK = "classical_fallback"
+    INCONCLUSIVE = "inconclusive"
+
+
 @dataclass(frozen=True)
 class TLSProbeResult:
     host: str
@@ -70,6 +77,22 @@ class TLSProbeResult:
     pqc_hybrid_supported: bool
     classical_fallback_detected: bool
     severity: ProbeSeverity
+    protocol: str = "tls"
+    status: ProbeStatus | None = None
+    client_hello_bytes: int = 0
+    mtu_exceeded: bool = False
+    hello_retry_requested: bool = False
+    supported_groups: tuple[str, ...] = ()
+    error: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.status is None:
+            resolved = (
+                ProbeStatus.NEGOTIATED
+                if self.pqc_hybrid_supported
+                else ProbeStatus.CLASSICAL_FALLBACK
+            )
+            object.__setattr__(self, "status", resolved)
 
 
 @dataclass
