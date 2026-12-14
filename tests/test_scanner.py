@@ -7,7 +7,7 @@ from cyclonedx.validation.json import JsonStrictValidator
 from pqguard.cbom import build_cbom_report
 from pqguard.cli import main
 from pqguard.models import Language, QuantumRisk
-from pqguard.scanner import scan_file, scan_path
+from pqguard.scanner import detect_envelope_context, scan_file, scan_path
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -87,6 +87,67 @@ def test_python_ignores_attribute_suffix_wildcard_false_positives(tmp_path):
     assert scan_file(target) == []
 
 
+def test_detect_envelope_context_strong_weak_and_comments(tmp_path: Path):
+    rewrap_py = tmp_path / "rewrap.py"
+    rewrap_py.write_text(
+        "from cryptography.hazmat.primitives.asymmetric import padding, rsa\n"
+        "from cryptography.hazmat.primitives.ciphers.aead import AESGCM\n"
+        "from cryptography.hazmat.primitives import hashes\n"
+        "\n"
+        "def seal(data: bytes) -> tuple[bytes, bytes]:\n"
+        "    dek = AESGCM.generate_key(bit_length=256)\n"
+        "    ct = AESGCM(dek).encrypt(b'0' * 12, data, None)\n"
+        "    priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)\n"
+        "    wrapped = priv.public_key().encrypt(\n"
+        "        dek, padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None)\n"
+        "    )\n"
+        "    return wrapped, ct\n",
+        encoding="utf-8",
+    )
+    ctx = detect_envelope_context(rewrap_py)
+    assert "AESGCM" in ctx.strong_ciphers
+    assert ctx.weak_ciphers == ()
+    assert ctx.has_asymmetric_encryption is True
+
+    comment_only_py = tmp_path / "comments.py"
+    comment_only_py.write_text(
+        "# AESGCM ChaCha20Poly1305 RC4 DES3 Blowfish\n"
+        "from cryptography.hazmat.primitives.asymmetric import ec\n"
+        "def handshake():\n"
+        "    return ec.ECDH()\n",
+        encoding="utf-8",
+    )
+    comment_ctx = detect_envelope_context(comment_only_py)
+    assert comment_ctx.strong_ciphers == ()
+    assert comment_ctx.weak_ciphers == ()
+    assert comment_ctx.has_asymmetric_encryption is False
+
+    legacy_cpp = tmp_path / "legacy.cpp"
+    legacy_cpp.write_text(
+        "#include <openssl/evp.h>\n"
+        "#include <openssl/dh.h>\n"
+        "void wrap_legacy() {\n"
+        "    const EVP_CIPHER *c = EVP_rc4();\n"
+        "    DH *dh = DH_new();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cpp_ctx = detect_envelope_context(legacy_cpp)
+    assert "RC4" in cpp_ctx.weak_ciphers
+    assert cpp_ctx.strong_ciphers == ()
+
+    rust_aes = tmp_path / "envelope.rs"
+    rust_aes.write_text(
+        "use aes_gcm::Aes256Gcm;\n"
+        "use p256::ecdh::EphemeralSecret;\n"
+        "pub fn seal() { let _c = Aes256Gcm::new_from_slice(&[0u8; 32]); }\n",
+        encoding="utf-8",
+    )
+    rust_ctx = detect_envelope_context(rust_aes)
+    assert "AES-256" in rust_ctx.strong_ciphers
+    assert rust_ctx.weak_ciphers == ()
+
+
 def test_python_ignores_shadowed_crypto_imports(tmp_path):
     target = tmp_path / "shadowed.py"
     target.write_text(
@@ -146,3 +207,64 @@ def test_rust_ignores_non_ecdsa_or_pqc_signing_key(tmp_path):
         encoding="utf-8",
     )
     assert scan_file(target) == []
+
+
+def test_detect_envelope_context_strong_weak_and_comments(tmp_path: Path):
+    rewrap_py = tmp_path / "rewrap.py"
+    rewrap_py.write_text(
+        "from cryptography.hazmat.primitives.asymmetric import padding, rsa\n"
+        "from cryptography.hazmat.primitives.ciphers.aead import AESGCM\n"
+        "from cryptography.hazmat.primitives import hashes\n"
+        "\n"
+        "def seal(data: bytes) -> tuple[bytes, bytes]:\n"
+        "    dek = AESGCM.generate_key(bit_length=256)\n"
+        "    ct = AESGCM(dek).encrypt(b'0' * 12, data, None)\n"
+        "    priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)\n"
+        "    wrapped = priv.public_key().encrypt(\n"
+        "        dek, padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None)\n"
+        "    )\n"
+        "    return wrapped, ct\n",
+        encoding="utf-8",
+    )
+    ctx = detect_envelope_context(rewrap_py)
+    assert "AESGCM" in ctx.strong_ciphers
+    assert ctx.weak_ciphers == ()
+    assert ctx.has_asymmetric_encryption is True
+
+    comment_only_py = tmp_path / "comments.py"
+    comment_only_py.write_text(
+        "# AESGCM ChaCha20Poly1305 RC4 DES3 Blowfish\n"
+        "from cryptography.hazmat.primitives.asymmetric import ec\n"
+        "def handshake():\n"
+        "    return ec.ECDH()\n",
+        encoding="utf-8",
+    )
+    comment_ctx = detect_envelope_context(comment_only_py)
+    assert comment_ctx.strong_ciphers == ()
+    assert comment_ctx.weak_ciphers == ()
+    assert comment_ctx.has_asymmetric_encryption is False
+
+    legacy_cpp = tmp_path / "legacy.cpp"
+    legacy_cpp.write_text(
+        "#include <openssl/evp.h>\n"
+        "#include <openssl/dh.h>\n"
+        "void wrap_legacy() {\n"
+        "    const EVP_CIPHER *c = EVP_rc4();\n"
+        "    DH *dh = DH_new();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cpp_ctx = detect_envelope_context(legacy_cpp)
+    assert "RC4" in cpp_ctx.weak_ciphers
+    assert cpp_ctx.strong_ciphers == ()
+
+    rust_aes = tmp_path / "envelope.rs"
+    rust_aes.write_text(
+        "use aes_gcm::Aes256Gcm;\n"
+        "use p256::ecdh::EphemeralSecret;\n"
+        "pub fn seal() { let _c = Aes256Gcm::new_from_slice(&[0u8; 32]); }\n",
+        encoding="utf-8",
+    )
+    rust_ctx = detect_envelope_context(rust_aes)
+    assert "AES-256" in rust_ctx.strong_ciphers
+    assert rust_ctx.weak_ciphers == ()
