@@ -147,9 +147,29 @@ _RUST_SCOPED_PREFIXES: dict[str, str] = {
     "ecdsa::": "ECDSA",
     "p256::ecdsa": "ECDSA",
     "k256::ecdsa": "ECDSA",
+    "p256::ecdh": "ECDH",
+    "k256::ecdh": "ECDH",
     "dsa::": "DSA",
     "md5::": "MD5",
     "sha1::": "SHA-1",
+}
+
+_RUST_AMBIGUOUS_SYMBOLS: set[str] = {
+    "SigningKey",
+    "VerifyingKey",
+    "EphemeralSecret",
+    "Oaep",
+}
+
+_C_CPP_STRING_DISPATCH_CALLS: set[str] = {
+    "EVP_get_digestbyname",
+    "EVP_get_cipherbyname",
+    "EVP_MD_fetch",
+    "EVP_Q_digest",
+    "EVP_CIPHER_fetch",
+    "EVP_PKEY_CTX_new_from_name",
+    "gcry_md_map_name",
+    "gnutls_digest_get_id",
 }
 
 _STRING_ALG_MAP: dict[str, str] = {
@@ -217,12 +237,110 @@ class _PythonCryptoVisitor(ast.NodeVisitor):
         )
 
     def _match_symbol(self, resolved: str) -> str | None:
-        if resolved in _PYTHON_EXACT_SYMBOLS:
-            return _PYTHON_EXACT_SYMBOLS[resolved]
-        for pattern, alg in _PYTHON_EXACT_SYMBOLS.items():
-            if resolved.endswith(f".{pattern}"):
-                return alg
-        return None
+        return _PYTHON_EXACT_SYMBOLS.get(resolved)
+
+    def _shadow_target(self, target: ast.AST) -> None:
+        if isinstance(target, ast.Name):
+            self.aliases.pop(target.id, None)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for elt in target.elts:
+                self._shadow_target(elt)
+        elif isinstance(target, ast.Starred):
+            self._shadow_target(target.value)
+
+    def _arg_names(self, args: ast.arguments) -> list[str]:
+        names = [a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)]
+        if args.vararg is not None:
+            names.append(args.vararg.arg)
+        if args.kwarg is not None:
+            names.append(args.kwarg.arg)
+        return names
+
+    def _visit_defaults(self, args: ast.arguments) -> None:
+        for default in args.defaults:
+            self.visit(default)
+        for kw_default in args.kw_defaults:
+            if kw_default is not None:
+                self.visit(kw_default)
+
+    def _visit_scoped(self, nodes: list[ast.stmt] | list[ast.expr], bound_names: list[str]) -> None:
+        saved = dict(self.aliases)
+        for name in bound_names:
+            self.aliases.pop(name, None)
+        for item in nodes:
+            self.visit(item)
+        self.aliases = saved
+
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        self._visit_defaults(node.args)
+        if node.returns is not None:
+            self.visit(node.returns)
+        self.aliases.pop(node.name, None)
+        self._visit_scoped(node.body, self._arg_names(node.args))
+
+    visit_FunctionDef = _visit_function
+    visit_AsyncFunctionDef = _visit_function
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        for base in node.bases:
+            self.visit(base)
+        for kw in node.keywords:
+            self.visit(kw.value)
+        self.aliases.pop(node.name, None)
+        self._visit_scoped(node.body, [])
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self._visit_defaults(node.args)
+        self._visit_scoped([node.body], self._arg_names(node.args))
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self.visit(node.value)
+        for target in node.targets:
+            self._shadow_target(target)
+            if not isinstance(target, ast.Name):
+                self.visit(target)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self.visit(node.annotation)
+        if node.value is not None:
+            self.visit(node.value)
+        self._shadow_target(node.target)
+        if not isinstance(node.target, ast.Name):
+            self.visit(node.target)
+
+    def _visit_for(self, node: ast.For | ast.AsyncFor) -> None:
+        self.visit(node.iter)
+        self._shadow_target(node.target)
+        for stmt in (*node.body, *node.orelse):
+            self.visit(stmt)
+
+    visit_For = _visit_for
+    visit_AsyncFor = _visit_for
+
+    def _visit_with(self, node: ast.With | ast.AsyncWith) -> None:
+        for item in node.items:
+            self.visit(item.context_expr)
+            if item.optional_vars is not None:
+                self._shadow_target(item.optional_vars)
+        for stmt in node.body:
+            self.visit(stmt)
+
+    visit_With = _visit_with
+    visit_AsyncWith = _visit_with
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        if node.type is not None:
+            self.visit(node.type)
+        saved = dict(self.aliases)
+        if node.name:
+            self.aliases.pop(node.name, None)
+        for stmt in node.body:
+            self.visit(stmt)
+        self.aliases = saved
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
@@ -291,19 +409,39 @@ def _match_c_cpp_node(
         return None
 
     if node.type == "string_literal":
-        unquoted = text.strip('"').lower()
-        if unquoted in _STRING_ALG_MAP and node.parent and node.parent.type == "argument_list":
-            return _STRING_ALG_MAP[unquoted], text
+        parent = node.parent
+        if parent and parent.type == "argument_list" and parent.parent and parent.parent.type == "call_expression":
+            func_node = parent.parent.child_by_field_name("function")
+            if func_node is not None and _node_text(func_node, source_bytes).split("::")[-1] in _C_CPP_STRING_DISPATCH_CALLS:
+                unquoted = text.strip('"').lower()
+                if unquoted in _STRING_ALG_MAP:
+                    return _STRING_ALG_MAP[unquoted], text
         return None
 
-    if node.type in {"identifier", "type_identifier", "field_identifier"}:
+    if node.type in {"identifier", "type_identifier"}:
         if text in _C_CPP_SYMBOLS:
             return _C_CPP_SYMBOLS[text], text
     return None
 
 
+def _collect_rust_vuln_imports(root: tree_sitter.Node, source_bytes: bytes) -> set[str]:
+    imported: set[str] = set()
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == "use_declaration":
+            use_text = _node_text(node, source_bytes).removeprefix("pub").strip().removeprefix("use").strip()
+            if any(use_text.startswith(prefix) for prefix in _RUST_SCOPED_PREFIXES):
+                for sym in _RUST_AMBIGUOUS_SYMBOLS:
+                    if sym in use_text:
+                        imported.add(sym)
+            continue
+        stack.extend(node.children)
+    return imported
+
+
 def _match_rust_node(
-    node: tree_sitter.Node, source_bytes: bytes
+    node: tree_sitter.Node, source_bytes: bytes, vuln_imports: set[str]
 ) -> tuple[str, str] | None:
     text = _node_text(node, source_bytes)
     if node.type in {"scoped_identifier", "scoped_type_identifier"}:
@@ -311,11 +449,17 @@ def _match_rust_node(
             if text.startswith(prefix):
                 return alg, text
         leaf = text.split("::")[-1]
-        if leaf in _RUST_SYMBOLS:
+        if leaf in _RUST_SYMBOLS and leaf not in _RUST_AMBIGUOUS_SYMBOLS:
             return _RUST_SYMBOLS[leaf], text
         return None
 
     if node.type in {"identifier", "type_identifier"}:
+        parent = node.parent
+        if parent and parent.type in {"scoped_identifier", "scoped_type_identifier"}:
+            if parent.child_by_field_name("name") == node:
+                return None
+        if text in _RUST_AMBIGUOUS_SYMBOLS and text not in vuln_imports:
+            return None
         if text in _RUST_SYMBOLS:
             return _RUST_SYMBOLS[text], text
     return None
@@ -326,7 +470,7 @@ def _scan_tree_sitter(
 ) -> list[CryptoFinding]:
     parser = _TS_PARSERS[language]
     tree = parser.parse(source_bytes)
-    matcher = _match_rust_node if language == Language.RUST else _match_c_cpp_node
+    vuln_imports = _collect_rust_vuln_imports(tree.root_node, source_bytes) if language == Language.RUST else set()
     findings: list[CryptoFinding] = []
 
     stack: list[tree_sitter.Node] = [tree.root_node]
@@ -334,7 +478,11 @@ def _scan_tree_sitter(
         node = stack.pop()
         if node.type in _TS_COMMENT_TYPES:
             continue
-        match = matcher(node, source_bytes)
+        match = (
+            _match_rust_node(node, source_bytes, vuln_imports)
+            if language == Language.RUST
+            else _match_c_cpp_node(node, source_bytes)
+        )
         if match:
             alg, symbol = match
             findings.append(
