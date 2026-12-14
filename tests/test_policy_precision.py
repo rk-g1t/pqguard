@@ -50,7 +50,7 @@ def test_pqcignore_glob_algorithm_and_line_suppression(tmp_path: Path, capsys):
     }
 
     unfiltered = scan_path(tmp_path, use_ignore=False)
-    assert len(unfiltered) == 4
+    assert len(unfiltered) == 5
 
     custom_ignore = tmp_path / "custom.ignore"
     custom_ignore.write_text("legacy.py\nauth.py:5\n", encoding="utf-8")

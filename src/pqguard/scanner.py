@@ -1,5 +1,6 @@
 import ast
 from pathlib import Path
+import re
 
 import tree_sitter
 import tree_sitter_c
@@ -7,6 +8,12 @@ import tree_sitter_cpp
 import tree_sitter_rust
 
 from pqguard.models import CryptoFinding, EnvelopeContext, Language
+from pqguard.policy import (
+    filter_baseline_findings,
+    filter_ignored_findings,
+    find_ignore_file,
+    load_ignore_rules,
+)
 from pqguard.rules import ALGORITHM_RULES
 
 _EXTENSION_LANGUAGE: dict[str, Language] = {
@@ -152,6 +159,10 @@ _RUST_SCOPED_PREFIXES: dict[str, str] = {
     "dsa::": "DSA",
     "md5::": "MD5",
     "sha1::": "SHA-1",
+    "sike::": "SIKE",
+    "sidh::": "SIDH",
+    "kyber::": "KyberDraft",
+    "pqc_kyber::": "KyberDraft",
 }
 
 _RUST_AMBIGUOUS_SYMBOLS: set[str] = {
@@ -161,16 +172,18 @@ _RUST_AMBIGUOUS_SYMBOLS: set[str] = {
     "Oaep",
 }
 
-_C_CPP_STRING_DISPATCH_CALLS: set[str] = {
-    "EVP_get_digestbyname",
-    "EVP_get_cipherbyname",
-    "EVP_MD_fetch",
-    "EVP_Q_digest",
-    "EVP_CIPHER_fetch",
-    "EVP_PKEY_CTX_new_from_name",
-    "gcry_md_map_name",
-    "gnutls_digest_get_id",
+_C_CPP_DISPATCH_ARG_INDEX: dict[str, int] = {
+    "EVP_get_digestbyname": 0,
+    "EVP_get_cipherbyname": 0,
+    "gcry_md_map_name": 0,
+    "gnutls_digest_get_id": 0,
+    "EVP_MD_fetch": 1,
+    "EVP_Q_digest": 1,
+    "EVP_CIPHER_fetch": 1,
+    "EVP_PKEY_CTX_new_from_name": 1,
 }
+
+_C_CPP_STRING_DISPATCH_CALLS: set[str] = set(_C_CPP_DISPATCH_ARG_INDEX)
 
 _STRING_ALG_MAP: dict[str, str] = {
     "rsa": "RSA",
@@ -583,6 +596,32 @@ class _PythonCryptoVisitor(ast.NodeVisitor):
                 if alg:
                     self._record(node.lineno, alg, f"{resolved}({arg.value!r})")
                     matched = True
+            else:
+                self._record(node.lineno, "UNRESOLVED_CRYPTO", f"{resolved}(<dynamic>)")
+                matched = True
+        elif resolved == "hmac.new":
+            digest_node = node.args[2] if len(node.args) >= 3 else next(
+                (kw.value for kw in node.keywords if kw.arg == "digestmod"), None
+            )
+            if digest_node is not None:
+                if isinstance(digest_node, ast.Constant) and isinstance(digest_node.value, str):
+                    alg = _PYTHON_HASHLIB_NAMES.get(digest_node.value.lower())
+                    if alg:
+                        self._record(node.lineno, alg, f"hmac.new({digest_node.value!r})")
+                        matched = True
+                elif isinstance(digest_node, (ast.Name, ast.Call, ast.Subscript)):
+                    self._record(node.lineno, "UNRESOLVED_CRYPTO", "hmac.new(digestmod=<dynamic>)")
+                    matched = True
+        elif resolved in {"oqs.KeyEncapsulation", "oqs.Signature"} and node.args:
+            arg = node.args[0]
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                pqc_alg = _classify_pqc_marker(arg.value)
+                if pqc_alg:
+                    self._record(node.lineno, pqc_alg, f"{resolved}({arg.value!r})")
+                    matched = True
+            else:
+                self._record(node.lineno, "UNRESOLVED_CRYPTO", f"{resolved}(<dynamic>)")
+                matched = True
         else:
             alg = self._match_symbol(resolved)
             if alg:
@@ -637,6 +676,19 @@ def _scan_python(file_path: str, source: str) -> list[CryptoFinding]:
     return findings
 
 
+def _classify_pqc_marker(name: str) -> str | None:
+    lower = name.lower()
+    if "sike" in lower:
+        return "SIKE"
+    if "sidh" in lower:
+        return "SIDH"
+    if "kyber" in lower:
+        return "KyberDraft"
+    if "hashml-dsa" in lower or "hash_ml_dsa" in lower or "hashmldsa" in lower:
+        return "HashML-DSA"
+    return None
+
+
 def _node_text(node: tree_sitter.Node, source_bytes: bytes) -> str:
     return source_bytes[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
 
@@ -652,6 +704,21 @@ def _match_c_cpp_node(
                 return alg, header
         return None
 
+    if node.type == "call_expression":
+        func_node = node.child_by_field_name("function")
+        args_node = node.child_by_field_name("arguments")
+        if func_node is not None and args_node is not None:
+            func_name = _node_text(func_node, source_bytes).split("::")[-1]
+            if func_name in _C_CPP_DISPATCH_ARG_INDEX:
+                arg_idx = _C_CPP_DISPATCH_ARG_INDEX[func_name]
+                named_args = [c for c in args_node.named_children if c.type != "comment"]
+                if arg_idx < len(named_args):
+                    target_arg = named_args[arg_idx]
+                    arg_text = _node_text(target_arg, source_bytes)
+                    if target_arg.type != "string_literal" and arg_text not in {"NULL", "nullptr", "0"}:
+                        return "UNRESOLVED_CRYPTO", f"{func_name}({arg_text})"
+        return None
+
     if node.type == "string_literal":
         parent = node.parent
         if parent and parent.type == "argument_list" and parent.parent and parent.parent.type == "call_expression":
@@ -660,11 +727,18 @@ def _match_c_cpp_node(
                 unquoted = text.strip('"').lower()
                 if unquoted in _STRING_ALG_MAP:
                     return _STRING_ALG_MAP[unquoted], text
+                pqc_alg = _classify_pqc_marker(unquoted)
+                if pqc_alg:
+                    return pqc_alg, text
         return None
 
     if node.type in {"identifier", "type_identifier"}:
         if text in _C_CPP_SYMBOLS:
             return _C_CPP_SYMBOLS[text], text
+        if text.startswith(("OQS_KEM_alg_", "OQS_SIG_alg_")):
+            pqc_alg = _classify_pqc_marker(text)
+            if pqc_alg:
+                return pqc_alg, text
     return None
 
 
@@ -826,10 +900,190 @@ def detect_envelope_context(path: str | Path) -> EnvelopeContext:
     )
 
 
+_MANIFEST_FILENAMES: set[str] = {
+    "requirements.txt",
+    "pyproject.toml",
+    "cargo.toml",
+    "package.json",
+    "go.mod",
+}
+_TLS_CONFIG_EXTENSIONS: set[str] = {".tf", ".tfvars", ".conf", ".nginx"}
+_TLS_YAML_EXTENSIONS: set[str] = {".yml", ".yaml"}
+
+_PYTHON_CLASSICAL_DEPS: set[str] = {
+    "rsa",
+    "ecdsa",
+    "pycryptodome",
+    "pycryptodomex",
+    "pyopenssl",
+    "paramiko",
+    "m2crypto",
+}
+_RUST_CLASSICAL_DEPS: set[str] = {
+    "rsa",
+    "ecdsa",
+    "dsa",
+    "md-5",
+    "md5",
+    "sha1",
+    "sha-1",
+    "p256",
+    "k256",
+    "secp256k1",
+}
+_JS_CLASSICAL_DEPS: set[str] = {
+    "node-rsa",
+    "elliptic",
+    "crypto-js",
+    "jsrsasign",
+    "rsa",
+}
+_LEGACY_TLS_PROTOCOL_RE = re.compile(r"\b(?:SSLv2|SSLv3|TLSv1(?:\.[012])?)\b(?!\.[0-9])", re.IGNORECASE)
+_LEGACY_ELB_POLICY_RE = re.compile(
+    r"\bELBSecurityPolicy-(?:2016-08|TLS-1-2-|TLS13-1-2-|FS-1-2-)[A-Za-z0-9-]*"
+)
+_ECDH_CURVE_RE = re.compile(r"\b(?:ssl_ecdh_curve|ecdh_curve)\b", re.IGNORECASE)
+
+
+def _is_config_target(file_path: Path) -> bool:
+    name = file_path.name.lower()
+    suffix = file_path.suffix.lower()
+    return (
+        name in _MANIFEST_FILENAMES
+        or (name.startswith("requirements") and suffix == ".txt")
+        or suffix in _TLS_CONFIG_EXTENSIONS
+        or suffix in _TLS_YAML_EXTENSIONS
+    )
+
+
+def _scan_manifest_lines(display_path: str, name: str, lines: list[str]) -> list[CryptoFinding]:
+    findings: list[CryptoFinding] = []
+    if name == "requirements.txt" or (name.startswith("requirements") and name.endswith(".txt")):
+        for idx, raw in enumerate(lines, start=1):
+            code = raw.split("#", 1)[0].strip()
+            if not code or code.startswith("-"):
+                continue
+            match = re.match(r"^([A-Za-z0-9_.-]+)", code)
+            if match and match.group(1).lower() in _PYTHON_CLASSICAL_DEPS:
+                findings.append(_make_finding(display_path, idx, Language.CONFIG, "CLASSICAL_CRYPTO_DEP", match.group(1)))
+        return findings
+
+    if name == "pyproject.toml":
+        in_deps = False
+        section = ""
+        for idx, raw in enumerate(lines, start=1):
+            code = raw.split("#", 1)[0].strip()
+            if not code:
+                continue
+            if code.startswith("[") and code.endswith("]"):
+                section = code.lower()
+                in_deps = section in {"[project.optional-dependencies]", "[tool.poetry.dependencies]"}
+                continue
+            if section == "[project]" and re.match(r"^(?:dependencies)\s*=\s*\[", code):
+                in_deps = "]" not in code
+                for pkg in re.findall(r"""['"]([A-Za-z0-9_.-]+)""", code):
+                    if pkg.lower() in _PYTHON_CLASSICAL_DEPS:
+                        findings.append(_make_finding(display_path, idx, Language.CONFIG, "CLASSICAL_CRYPTO_DEP", pkg))
+                continue
+            if in_deps:
+                if section == "[tool.poetry.dependencies]":
+                    match = re.match(r"^([A-Za-z0-9_.-]+)\s*=", code)
+                    if match and match.group(1).lower() in _PYTHON_CLASSICAL_DEPS:
+                        findings.append(_make_finding(display_path, idx, Language.CONFIG, "CLASSICAL_CRYPTO_DEP", match.group(1)))
+                else:
+                    for pkg in re.findall(r"""['"]([A-Za-z0-9_.-]+)""", code):
+                        if pkg.lower() in _PYTHON_CLASSICAL_DEPS:
+                            findings.append(_make_finding(display_path, idx, Language.CONFIG, "CLASSICAL_CRYPTO_DEP", pkg))
+                    if "]" in code:
+                        in_deps = False
+        return findings
+
+    if name == "cargo.toml":
+        in_deps = False
+        for idx, raw in enumerate(lines, start=1):
+            code = raw.split("#", 1)[0].strip()
+            if not code:
+                continue
+            if code.startswith("[") and code.endswith("]"):
+                sec = code.lower()
+                in_deps = sec in {"[dependencies]", "[dev-dependencies]", "[build-dependencies]"}
+                continue
+            if in_deps:
+                match = re.match(r"^([A-Za-z0-9_-]+)\s*(?:=|\.)", code)
+                if match and match.group(1).lower() in _RUST_CLASSICAL_DEPS:
+                    findings.append(_make_finding(display_path, idx, Language.CONFIG, "CLASSICAL_CRYPTO_DEP", match.group(1)))
+        return findings
+
+    if name == "package.json":
+        in_deps = False
+        for idx, raw in enumerate(lines, start=1):
+            stripped = raw.strip()
+            if re.match(r'^"(?:dependencies|devDependencies)"\s*:\s*\{', stripped):
+                in_deps = "}" not in stripped
+                continue
+            if in_deps:
+                if stripped.startswith("}"):
+                    in_deps = False
+                    continue
+                match = re.match(r'^"([^"]+)"\s*:', stripped)
+                if match and match.group(1).lower() in _JS_CLASSICAL_DEPS:
+                    findings.append(_make_finding(display_path, idx, Language.CONFIG, "CLASSICAL_CRYPTO_DEP", match.group(1)))
+        return findings
+
+    if name == "go.mod":
+        for idx, raw in enumerate(lines, start=1):
+            code = raw.split("//", 1)[0].strip()
+            if "golang.org/x/crypto" in code:
+                findings.append(_make_finding(display_path, idx, Language.CONFIG, "CLASSICAL_CRYPTO_DEP", "golang.org/x/crypto"))
+    return findings
+
+
+def _scan_tls_config_lines(display_path: str, lines: list[str], *, yaml_mode: bool) -> list[CryptoFinding]:
+    findings: list[CryptoFinding] = []
+    for idx, raw in enumerate(lines, start=1):
+        code = raw.split("#", 1)[0].split("//", 1)[0].strip()
+        if not code:
+            continue
+        if yaml_mode and not any(
+            kw in code.lower()
+            for kw in ("ssl_protocol", "ssl_policy", "tls_version", "min_protocol", "ecdh_curve")
+        ):
+            continue
+        proto_match = _LEGACY_TLS_PROTOCOL_RE.search(code)
+        if proto_match:
+            findings.append(_make_finding(display_path, idx, Language.CONFIG, "LEGACY_TLS_POLICY", proto_match.group(0)))
+            continue
+        elb_match = _LEGACY_ELB_POLICY_RE.search(code)
+        if elb_match:
+            findings.append(_make_finding(display_path, idx, Language.CONFIG, "LEGACY_TLS_POLICY", elb_match.group(0)))
+            continue
+        if _ECDH_CURVE_RE.search(code) and "mlkem" not in code.lower() and "kyber" not in code.lower():
+            findings.append(_make_finding(display_path, idx, Language.CONFIG, "LEGACY_TLS_POLICY", code))
+    return findings
+
+
+def _scan_config_file(file_path: Path) -> list[CryptoFinding]:
+    display_path = file_path.as_posix()
+    lines = file_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    name = file_path.name.lower()
+    suffix = file_path.suffix.lower()
+    if name in _MANIFEST_FILENAMES or (name.startswith("requirements") and suffix == ".txt"):
+        return _scan_manifest_lines(display_path, name, lines)
+    if suffix in _TLS_CONFIG_EXTENSIONS:
+        return _scan_tls_config_lines(display_path, lines, yaml_mode=False)
+    if suffix in _TLS_YAML_EXTENSIONS:
+        return _scan_tls_config_lines(display_path, lines, yaml_mode=True)
+    return []
+
+
 def scan_file(path: str | Path) -> list[CryptoFinding]:
     file_path = Path(path)
+    if not file_path.is_file():
+        return []
     language = _EXTENSION_LANGUAGE.get(file_path.suffix.lower())
     if language is None:
+        if _is_config_target(file_path):
+            return _scan_config_file(file_path)
         return []
 
     raw_bytes = file_path.read_bytes()
@@ -839,15 +1093,34 @@ def scan_file(path: str | Path) -> list[CryptoFinding]:
     return _scan_tree_sitter(display_path, raw_bytes, language)
 
 
-def scan_path(target: str | Path) -> list[CryptoFinding]:
+def scan_path(
+    target: str | Path,
+    *,
+    ignore_file: str | Path | None = None,
+    use_ignore: bool = True,
+    baseline_file: str | Path | None = None,
+) -> list[CryptoFinding]:
     root = Path(target)
     if not root.exists():
         raise FileNotFoundError(f"Scan target does not exist: {target}")
-    if root.is_file():
-        return scan_file(root)
 
-    findings: list[CryptoFinding] = []
-    for file_path in sorted(root.rglob("*")):
-        if file_path.is_file() and file_path.suffix.lower() in _EXTENSION_LANGUAGE:
-            findings.extend(scan_file(file_path))
+    if root.is_file():
+        findings = scan_file(root)
+    else:
+        findings = []
+        for file_path in sorted(root.rglob("*")):
+            if file_path.is_file() and (
+                file_path.suffix.lower() in _EXTENSION_LANGUAGE or _is_config_target(file_path)
+            ):
+                findings.extend(scan_file(file_path))
+
+    if use_ignore or ignore_file is not None:
+        resolved_ignore = find_ignore_file(root, explicit_ignore=ignore_file)
+        if resolved_ignore is not None:
+            rules = load_ignore_rules(resolved_ignore)
+            findings = filter_ignored_findings(findings, rules, root)
+
+    if baseline_file is not None:
+        findings = filter_baseline_findings(findings, Path(baseline_file), root)
+
     return findings

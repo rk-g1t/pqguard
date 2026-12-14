@@ -8,6 +8,7 @@ class Language(str, Enum):
     C = "c"
     CPP = "cpp"
     RUST = "rust"
+    CONFIG = "config"
 
 
 class PrimitiveType(str, Enum):
@@ -15,6 +16,9 @@ class PrimitiveType(str, Enum):
     SIGNATURE = "signature"
     KEY_AGREE = "key-agree"
     HASH = "hash"
+    KEM = "kem"
+    UNKNOWN = "unknown"
+    OTHER = "other"
 
 
 class QuantumRisk(str, Enum):
@@ -22,6 +26,13 @@ class QuantumRisk(str, Enum):
     HIGH = "high"
     MEDIUM = "medium"
     LOW = "low"
+
+
+@dataclass(frozen=True)
+class IgnoreRule:
+    pattern: str
+    algorithm: str | None = None
+    line_number: int | None = None
 
 
 @dataclass(frozen=True)
