@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pqguard"
-version = "0.1.0"
+version = "0.3.0"
 description = "Multi-language PQC static AST scanner and TLS fallback prober"
 requires-python = ">=3.10"
 dependencies = [
