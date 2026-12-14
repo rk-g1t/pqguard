@@ -3,7 +3,11 @@ import socket
 import ssl
 import struct
 
-from pqguard.models import ProbeSeverity, TLSProbeResult
+from pqguard.models import ProbeSeverity, ProbeStatus, TLSProbeResult
+
+SINGLE_PACKET_MSS = 1440
+_HRR_RANDOM = bytes.fromhex("cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c")
+_SSH_PQC_KEX_PREFIXES = ("mlkem", "sntrup761")
 
 _TLS_HANDSHAKE_CONTENT_TYPE = 22
 _TLS_SERVER_HELLO_TYPE = 2
@@ -133,23 +137,26 @@ def build_tls13_client_hello(host: str) -> bytes:
     return struct.pack("!BHH", _TLS_HANDSHAKE_CONTENT_TYPE, 0x0301, len(handshake)) + handshake
 
 
-def parse_server_hello_record(record: bytes) -> tuple[str | None, str | None, str | None]:
+def parse_server_hello_details(record: bytes) -> tuple[str | None, str | None, str | None, bool]:
     if len(record) < 9 or record[0] != _TLS_HANDSHAKE_CONTENT_TYPE:
-        return None, None, None
+        return None, None, None, False
     rec_len = struct.unpack("!H", record[3:5])[0]
     handshake = record[5 : 5 + rec_len]
     if len(handshake) < 42 or handshake[0] != _TLS_SERVER_HELLO_TYPE:
-        return None, None, None
+        return None, None, None, False
 
     hs_len = int.from_bytes(handshake[1:4], "big")
     if len(handshake) < 4 + hs_len:
-        return None, None, None
+        return None, None, None, False
+
+    server_random = handshake[6:38]
+    is_hrr = server_random == _HRR_RANDOM
 
     pos = 4 + 2 + 32
     session_id_len = handshake[pos]
     pos += 1 + session_id_len
     if pos + 5 > len(handshake):
-        return None, None, None
+        return None, None, None, is_hrr
 
     cipher_id = struct.unpack("!H", handshake[pos : pos + 2])[0]
     pos += 3
@@ -176,6 +183,11 @@ def parse_server_hello_record(record: bytes) -> tuple[str | None, str | None, st
             group_id = struct.unpack("!H", ext_data[:2])[0]
             negotiated_group = NAMED_GROUPS.get(group_id, f"0x{group_id:04x}")
 
+    return tls_version, negotiated_group, cipher_suite, is_hrr
+
+
+def parse_server_hello_record(record: bytes) -> tuple[str | None, str | None, str | None]:
+    tls_version, negotiated_group, cipher_suite, _ = parse_server_hello_details(record)
     return tls_version, negotiated_group, cipher_suite
 
 
@@ -191,19 +203,37 @@ def _recv_exact(sock: socket.socket, size: int) -> bytes:
     return b"".join(chunks)
 
 
-def _probe_tls13_group(host: str, port: int, timeout: float) -> tuple[str | None, str | None, str | None]:
+def _probe_tls13_group_details(
+    host: str, port: int, timeout: float
+) -> tuple[str | None, str | None, str | None, bool, int]:
     client_hello = build_tls13_client_hello(host)
     with socket.create_connection((host, port), timeout=timeout) as sock:
         sock.settimeout(timeout)
         sock.sendall(client_hello)
         header = _recv_exact(sock, 5)
         if len(header) < 5:
-            return None, None, None
+            return None, None, None, False, len(client_hello)
         content_type, _, record_len = struct.unpack("!BHH", header)
         if content_type != _TLS_HANDSHAKE_CONTENT_TYPE or record_len > 32768:
-            return None, None, None
+            return None, None, None, False, len(client_hello)
         payload = _recv_exact(sock, record_len)
-        return parse_server_hello_record(header + payload)
+        tls_ver, group, cipher, is_hrr = parse_server_hello_details(header + payload)
+        return tls_ver, group, cipher, is_hrr, len(client_hello)
+
+
+def _probe_tls13_group(
+    host: str, port: int, timeout: float
+) -> tuple[str | None, str | None, str | None] | tuple[str | None, str | None, str | None, bool, int]:
+    return _probe_tls13_group_details(host, port, timeout)
+
+
+def _extract_tls_socket_info(tls_sock: ssl.SSLSocket) -> tuple[str, str, str | None]:
+    tls_version = tls_sock.version() or "unknown"
+    cipher_info = tls_sock.cipher()
+    cipher_suite = cipher_info[0] if cipher_info else "unknown"
+    group_getter = getattr(tls_sock, "group", None)
+    native_group = group_getter() if callable(group_getter) else None
+    return tls_version, cipher_suite, native_group
 
 
 def _ssl_handshake(host: str, port: int, timeout: float) -> tuple[str, str, str | None]:
@@ -211,12 +241,7 @@ def _ssl_handshake(host: str, port: int, timeout: float) -> tuple[str, str, str 
     with socket.create_connection((host, port), timeout=timeout) as raw_sock:
         raw_sock.settimeout(timeout)
         with context.wrap_socket(raw_sock, server_hostname=host) as tls_sock:
-            tls_version = tls_sock.version() or "unknown"
-            cipher_info = tls_sock.cipher()
-            cipher_suite = cipher_info[0] if cipher_info else "unknown"
-            group_getter = getattr(tls_sock, "group", None)
-            native_group = group_getter() if callable(group_getter) else None
-            return tls_version, cipher_suite, native_group
+            return _extract_tls_socket_info(tls_sock)
 
 
 def _infer_classical_group(cipher_suite: str) -> str:
@@ -230,31 +255,55 @@ def _infer_classical_group(cipher_suite: str) -> str:
     return "unknown"
 
 
-def probe_tls(host: str, port: int = 443, timeout: float = 5.0) -> TLSProbeResult:
-    tls_version, cipher_suite, negotiated_group = _ssl_handshake(host, port, timeout)
+def _build_inconclusive_result(
+    host: str, port: int, protocol: str, client_hello_bytes: int, exc: Exception
+) -> TLSProbeResult:
+    return TLSProbeResult(
+        host=host,
+        port=port,
+        tls_version="unknown",
+        negotiated_group="unknown",
+        cipher_suite="unknown",
+        pqc_hybrid_supported=False,
+        classical_fallback_detected=False,
+        severity=ProbeSeverity.MEDIUM,
+        protocol=protocol,
+        status=ProbeStatus.INCONCLUSIVE,
+        client_hello_bytes=client_hello_bytes,
+        mtu_exceeded=client_hello_bytes > SINGLE_PACKET_MSS,
+        hello_retry_requested=False,
+        supported_groups=(),
+        error=str(exc),
+    )
 
-    if tls_version == "TLSv1.3" and not negotiated_group:
-        raw_ver, raw_group, raw_cipher = _probe_tls13_group(host, port, timeout)
-        if raw_ver:
-            tls_version = raw_ver
-        if raw_group:
-            negotiated_group = raw_group
-        if raw_cipher and cipher_suite == "unknown":
-            cipher_suite = raw_cipher
 
-    if not negotiated_group:
-        negotiated_group = _infer_classical_group(cipher_suite)
-
+def _finalize_tls_result(
+    host: str,
+    port: int,
+    tls_version: str,
+    negotiated_group: str,
+    cipher_suite: str,
+    *,
+    protocol: str,
+    client_hello_bytes: int,
+    is_hrr: bool,
+) -> TLSProbeResult:
     is_tls13 = tls_version == "TLSv1.3"
     pqc_hybrid_supported = is_tls13 and is_pqc_hybrid_group(negotiated_group)
     classical_fallback_detected = not pqc_hybrid_supported
 
     if pqc_hybrid_supported:
         severity = ProbeSeverity.NONE
+        status = ProbeStatus.SUPPORTED if is_hrr else ProbeStatus.NEGOTIATED
+        supported_groups = (negotiated_group,)
     elif not is_tls13:
         severity = ProbeSeverity.CRITICAL
+        status = ProbeStatus.CLASSICAL_FALLBACK
+        supported_groups = ()
     else:
         severity = ProbeSeverity.HIGH
+        status = ProbeStatus.CLASSICAL_FALLBACK
+        supported_groups = ()
 
     return TLSProbeResult(
         host=host,
@@ -265,4 +314,170 @@ def probe_tls(host: str, port: int = 443, timeout: float = 5.0) -> TLSProbeResul
         pqc_hybrid_supported=pqc_hybrid_supported,
         classical_fallback_detected=classical_fallback_detected,
         severity=severity,
+        protocol=protocol,
+        status=status,
+        client_hello_bytes=client_hello_bytes,
+        mtu_exceeded=client_hello_bytes > SINGLE_PACKET_MSS,
+        hello_retry_requested=is_hrr,
+        supported_groups=supported_groups,
+    )
+
+
+def probe_tls(host: str, port: int = 443, timeout: float = 5.0) -> TLSProbeResult:
+    client_hello_bytes = len(build_tls13_client_hello(host))
+    try:
+        tls_version, cipher_suite, negotiated_group = _ssl_handshake(host, port, timeout)
+    except (OSError, ssl.SSLError, TimeoutError) as exc:
+        return _build_inconclusive_result(host, port, "tls", client_hello_bytes, exc)
+
+    is_hrr = False
+    if tls_version == "TLSv1.3" and not negotiated_group:
+        try:
+            raw = _probe_tls13_group(host, port, timeout)
+            if len(raw) == 5:
+                raw_ver, raw_group, raw_cipher, is_hrr, client_hello_bytes = raw
+            else:
+                raw_ver, raw_group, raw_cipher = raw
+        except (OSError, TimeoutError) as exc:
+            return _build_inconclusive_result(host, port, "tls", client_hello_bytes, exc)
+        if raw_ver:
+            tls_version = raw_ver
+        if raw_group:
+            negotiated_group = raw_group
+        if raw_cipher and cipher_suite == "unknown":
+            cipher_suite = raw_cipher
+
+    if not negotiated_group:
+        negotiated_group = _infer_classical_group(cipher_suite)
+
+    return _finalize_tls_result(
+        host,
+        port,
+        tls_version,
+        negotiated_group,
+        cipher_suite,
+        protocol="tls",
+        client_hello_bytes=client_hello_bytes,
+        is_hrr=is_hrr,
+    )
+
+
+def _read_ssh_line(sock: socket.socket) -> str:
+    buf = bytearray()
+    while len(buf) < 512:
+        ch = sock.recv(1)
+        if not ch:
+            break
+        buf.extend(ch)
+        if buf.endswith(b"\n"):
+            break
+    return bytes(buf).decode("ascii", errors="replace").strip()
+
+
+def _parse_ssh_kexinit(payload: bytes) -> list[str]:
+    if len(payload) < 21 or payload[0] != 20:
+        return []
+    name_len = struct.unpack("!I", payload[17:21])[0]
+    raw_names = payload[21 : 21 + name_len].decode("ascii", errors="replace")
+    return [name.strip() for name in raw_names.split(",") if name.strip()]
+
+
+def probe_ssh(host: str, port: int = 22, timeout: float = 5.0) -> TLSProbeResult:
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            banner = _read_ssh_line(sock)
+            if not banner.startswith("SSH-"):
+                return _build_inconclusive_result(host, port, "ssh", 0, ValueError("Missing SSH banner"))
+            sock.sendall(b"SSH-2.0-PQGuard_0.3\r\n")
+            header = _recv_exact(sock, 5)
+            if len(header) < 5:
+                return _build_inconclusive_result(host, port, "ssh", 0, ValueError("Truncated SSH packet header"))
+            packet_len, padding_len = struct.unpack("!IB", header)
+            if packet_len < 2 or packet_len > 65536:
+                return _build_inconclusive_result(host, port, "ssh", 0, ValueError("Invalid SSH packet length"))
+            body = _recv_exact(sock, packet_len - 1)
+            payload_len = max(0, len(body) - padding_len)
+            kex_algs = _parse_ssh_kexinit(body[:payload_len])
+    except (OSError, TimeoutError, ValueError) as exc:
+        return _build_inconclusive_result(host, port, "ssh", 0, exc)
+
+    if not kex_algs:
+        return _build_inconclusive_result(host, port, "ssh", 0, ValueError("No SSH KEX algorithms advertised"))
+
+    pqc_kex = tuple(alg for alg in kex_algs if alg.lower().startswith(_SSH_PQC_KEX_PREFIXES))
+    pqc_supported = bool(pqc_kex)
+    preferred = pqc_kex[0] if pqc_supported else kex_algs[0]
+    status = ProbeStatus.NEGOTIATED if kex_algs[0].lower().startswith(_SSH_PQC_KEX_PREFIXES) else (
+        ProbeStatus.SUPPORTED if pqc_supported else ProbeStatus.CLASSICAL_FALLBACK
+    )
+
+    return TLSProbeResult(
+        host=host,
+        port=port,
+        tls_version=banner,
+        negotiated_group=preferred,
+        cipher_suite="ssh-kex",
+        pqc_hybrid_supported=pqc_supported,
+        classical_fallback_detected=not pqc_supported,
+        severity=ProbeSeverity.NONE if pqc_supported else ProbeSeverity.HIGH,
+        protocol="ssh",
+        status=status,
+        supported_groups=pqc_kex,
+    )
+
+
+def _recv_text_chunk(sock: socket.socket) -> str:
+    return sock.recv(4096).decode("ascii", errors="replace")
+
+
+def probe_starttls(
+    host: str, port: int = 587, timeout: float = 5.0, *, starttls_protocol: str = "smtp"
+) -> TLSProbeResult:
+    client_hello_bytes = len(build_tls13_client_hello(host))
+    mode = starttls_protocol.lower()
+    if mode not in {"smtp", "imap"}:
+        raise ValueError(f"Unsupported STARTTLS protocol: {starttls_protocol}")
+
+    try:
+        context = ssl.create_default_context()
+        with socket.create_connection((host, port), timeout=timeout) as raw_sock:
+            raw_sock.settimeout(timeout)
+            greeting = _recv_text_chunk(raw_sock)
+            if mode == "smtp":
+                if not greeting.startswith("220"):
+                    return _build_inconclusive_result(host, port, "starttls", client_hello_bytes, ValueError("Unexpected SMTP greeting"))
+                raw_sock.sendall(b"EHLO pqguard.local\r\n")
+                ehlo_resp = _recv_text_chunk(raw_sock)
+                if "STARTTLS" not in ehlo_resp.upper():
+                    return _build_inconclusive_result(host, port, "starttls", client_hello_bytes, ValueError("SMTP server does not advertise STARTTLS"))
+                raw_sock.sendall(b"STARTTLS\r\n")
+                ready = _recv_text_chunk(raw_sock)
+                if not ready.startswith("220"):
+                    return _build_inconclusive_result(host, port, "starttls", client_hello_bytes, ValueError("SMTP STARTTLS rejected"))
+            else:
+                if "* OK" not in greeting.upper():
+                    return _build_inconclusive_result(host, port, "starttls", client_hello_bytes, ValueError("Unexpected IMAP greeting"))
+                raw_sock.sendall(b"a1 STARTTLS\r\n")
+                ready = _recv_text_chunk(raw_sock)
+                if "A1 OK" not in ready.upper():
+                    return _build_inconclusive_result(host, port, "starttls", client_hello_bytes, ValueError("IMAP STARTTLS rejected"))
+
+            with context.wrap_socket(raw_sock, server_hostname=host) as tls_sock:
+                tls_version, cipher_suite, negotiated_group = _extract_tls_socket_info(tls_sock)
+    except (OSError, ssl.SSLError, TimeoutError, ValueError) as exc:
+        return _build_inconclusive_result(host, port, "starttls", client_hello_bytes, exc)
+
+    if not negotiated_group:
+        negotiated_group = _infer_classical_group(cipher_suite)
+
+    return _finalize_tls_result(
+        host,
+        port,
+        tls_version,
+        negotiated_group,
+        cipher_suite,
+        protocol="starttls",
+        client_hello_bytes=client_hello_bytes,
+        is_hrr=False,
     )
