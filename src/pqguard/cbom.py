@@ -24,6 +24,9 @@ _PRIMITIVE_MAP: dict[PrimitiveType, CryptoPrimitive] = {
     PrimitiveType.SIGNATURE: CryptoPrimitive.SIGNATURE,
     PrimitiveType.KEY_AGREE: CryptoPrimitive.KEY_AGREE,
     PrimitiveType.HASH: CryptoPrimitive.HASH,
+    PrimitiveType.KEM: CryptoPrimitive.KEM,
+    PrimitiveType.UNKNOWN: CryptoPrimitive.UNKNOWN,
+    PrimitiveType.OTHER: CryptoPrimitive.OTHER,
 }
 
 

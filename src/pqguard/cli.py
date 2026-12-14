@@ -10,6 +10,7 @@ from pqguard.dashboard import (
     write_html_report,
 )
 from pqguard.migrator import build_migration, plan_to_dict
+from pqguard.policy import format_rule_explanation, meets_fail_threshold
 from pqguard.prober import parse_target, probe_tls
 from pqguard.sarif import build_sarif_report
 from pqguard.scanner import scan_path
@@ -34,6 +35,24 @@ def _build_parser() -> argparse.ArgumentParser:
         "-o",
         "--output",
         help="Write CBOM output to file instead of stdout.",
+    )
+    scan_parser.add_argument(
+        "--ignore-file",
+        help="Path to a .pqcignore suppression file.",
+    )
+    scan_parser.add_argument(
+        "--no-ignore",
+        action="store_true",
+        help="Disable automatic .pqcignore suppression.",
+    )
+    scan_parser.add_argument(
+        "--baseline",
+        help="Path to a baseline CycloneDX CBOM JSON file to suppress pre-existing findings.",
+    )
+    scan_parser.add_argument(
+        "--fail-on",
+        choices=["critical", "high", "medium", "low", "any"],
+        help="Exit with code 2 if any finding meets or exceeds the given risk threshold.",
     )
 
     probe_parser = subparsers.add_parser("probe", help="Probe a live TLS endpoint for PQC hybrid key exchange support.")
@@ -132,6 +151,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default="pqguard-report.html",
         help="Output HTML file path (default: pqguard-report.html).",
     )
+
+    explain_parser = subparsers.add_parser(
+        "explain",
+        help="Explain an algorithm or probe rule ID with PQC migration and byte-size guidance.",
+    )
+    explain_parser.add_argument("rule_id", help="Algorithm or rule ID (e.g. RSA, PQG-TLS-001).")
     return parser
 
 
@@ -152,9 +177,29 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Error: path not found: {args.path}", file=sys.stderr)
             return 1
 
-        findings = scan_path(target)
+        try:
+            findings = scan_path(
+                target,
+                ignore_file=args.ignore_file,
+                use_ignore=not args.no_ignore,
+                baseline_file=args.baseline,
+            )
+        except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+
         report = build_cbom_report(target.as_posix(), findings)
         _write_output(json.dumps(report.bom_json, indent=2), args.output)
+        if meets_fail_threshold(findings, args.fail_on):
+            return 2
+        return 0
+
+    if args.command == "explain":
+        explanation = format_rule_explanation(args.rule_id)
+        if explanation is None:
+            print(f"Error: unknown rule or algorithm: {args.rule_id}", file=sys.stderr)
+            return 1
+        print(explanation)
         return 0
 
     if args.command == "probe":
