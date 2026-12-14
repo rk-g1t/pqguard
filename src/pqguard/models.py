@@ -25,6 +25,13 @@ class QuantumRisk(str, Enum):
 
 
 @dataclass(frozen=True)
+class EnvelopeContext:
+    strong_ciphers: tuple[str, ...] = ()
+    weak_ciphers: tuple[str, ...] = ()
+    has_asymmetric_encryption: bool = False
+
+
+@dataclass(frozen=True)
 class CryptoFinding:
     file_path: str
     line_number: int
@@ -34,6 +41,7 @@ class CryptoFinding:
     quantum_risk: QuantumRisk
     symbol: str
     recommendation: str
+    envelope_context: EnvelopeContext = field(default_factory=EnvelopeContext)
 
 
 @dataclass
@@ -77,6 +85,14 @@ class MigrationConfidence(str, Enum):
     LOW = "low"
 
 
+class MigrationClassification(str, Enum):
+    KEY_REWRAP_ELIGIBLE = "KEY_REWRAP_ELIGIBLE"
+    FULL_REENCRYPT_REQUIRED = "FULL_REENCRYPT_REQUIRED"
+    ASYMMETRIC_KEY_EXCHANGE = "ASYMMETRIC_KEY_EXCHANGE"
+    SIGNATURE_MIGRATION = "SIGNATURE_MIGRATION"
+    HASH_MIGRATION = "HASH_MIGRATION"
+
+
 @dataclass
 class MigrationPatch:
     file_path: str
@@ -86,6 +102,8 @@ class MigrationPatch:
     unified_diff: str
     confidence: MigrationConfidence
     warnings: list[str] = field(default_factory=list)
+    classification: MigrationClassification = MigrationClassification.SIGNATURE_MIGRATION
+    symmetric_ciphers: list[str] = field(default_factory=list)
 
 
 @dataclass

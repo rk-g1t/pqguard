@@ -6,7 +6,7 @@ import tree_sitter_c
 import tree_sitter_cpp
 import tree_sitter_rust
 
-from pqguard.models import CryptoFinding, Language
+from pqguard.models import CryptoFinding, EnvelopeContext, Language
 from pqguard.rules import ALGORITHM_RULES
 
 _EXTENSION_LANGUAGE: dict[str, Language] = {
@@ -183,6 +183,154 @@ _STRING_ALG_MAP: dict[str, str] = {
     "sha-1": "SHA-1",
 }
 
+_PYTHON_STRONG_SYMMETRIC: dict[str, str] = {
+    "cryptography.hazmat.primitives.ciphers.aead.AESGCM": "AESGCM",
+    "cryptography.hazmat.primitives.ciphers.aead.ChaCha20Poly1305": "ChaCha20Poly1305",
+    "cryptography.hazmat.primitives.ciphers.algorithms.AES256": "AES-256",
+    "Crypto.Cipher.ChaCha20_Poly1305.new": "ChaCha20Poly1305",
+    "Cryptodome.Cipher.ChaCha20_Poly1305.new": "ChaCha20Poly1305",
+    "Crypto.Cipher.ChaCha20_Poly1305": "ChaCha20Poly1305",
+    "Cryptodome.Cipher.ChaCha20_Poly1305": "ChaCha20Poly1305",
+}
+
+_PYTHON_WEAK_SYMMETRIC: dict[str, str] = {
+    "cryptography.hazmat.primitives.ciphers.algorithms.TripleDES": "3DES",
+    "cryptography.hazmat.primitives.ciphers.algorithms.ARC4": "RC4",
+    "cryptography.hazmat.primitives.ciphers.algorithms.Blowfish": "Blowfish",
+    "cryptography.hazmat.primitives.ciphers.algorithms.AES128": "AES-128",
+    "Crypto.Cipher.DES.new": "DES",
+    "Cryptodome.Cipher.DES.new": "DES",
+    "Crypto.Cipher.DES": "DES",
+    "Cryptodome.Cipher.DES": "DES",
+    "Crypto.Cipher.DES3.new": "3DES",
+    "Cryptodome.Cipher.DES3.new": "3DES",
+    "Crypto.Cipher.DES3": "3DES",
+    "Cryptodome.Cipher.DES3": "3DES",
+    "Crypto.Cipher.ARC4.new": "RC4",
+    "Cryptodome.Cipher.ARC4.new": "RC4",
+    "Crypto.Cipher.ARC4": "RC4",
+    "Cryptodome.Cipher.ARC4": "RC4",
+    "Crypto.Cipher.Blowfish.new": "Blowfish",
+    "Cryptodome.Cipher.Blowfish.new": "Blowfish",
+    "Crypto.Cipher.Blowfish": "Blowfish",
+    "Cryptodome.Cipher.Blowfish": "Blowfish",
+}
+
+_PYTHON_ASYM_ENC_SYMBOLS: set[str] = {
+    "cryptography.hazmat.primitives.asymmetric.padding.OAEP",
+    "Crypto.Cipher.PKCS1_OAEP.new",
+    "Cryptodome.Cipher.PKCS1_OAEP.new",
+    "Crypto.Cipher.PKCS1_v1_5.new",
+    "Cryptodome.Cipher.PKCS1_v1_5.new",
+    "rsa.encrypt",
+    "rsa.decrypt",
+}
+
+_C_CPP_STRONG_SYMMETRIC: dict[str, str] = {
+    "EVP_aes_256_gcm": "AES-256",
+    "EVP_aes_256_cbc": "AES-256",
+    "EVP_aes_256_ctr": "AES-256",
+    "EVP_aes_256_cfb": "AES-256",
+    "EVP_aes_256_ofb": "AES-256",
+    "EVP_aes_256_ccm": "AES-256",
+    "EVP_aes_256_xts": "AES-256",
+    "EVP_chacha20_poly1305": "ChaCha20Poly1305",
+    "mbedtls_chachapoly_init": "ChaCha20Poly1305",
+    "mbedtls_chachapoly_crypt_and_tag": "ChaCha20Poly1305",
+}
+
+_C_CPP_WEAK_SYMMETRIC: dict[str, str] = {
+    "EVP_aes_128_gcm": "AES-128",
+    "EVP_aes_128_cbc": "AES-128",
+    "EVP_aes_128_ctr": "AES-128",
+    "EVP_aes_128_ecb": "AES-128",
+    "EVP_des_cbc": "DES",
+    "EVP_des_ecb": "DES",
+    "EVP_des_ede3_cbc": "3DES",
+    "EVP_des_ede3": "3DES",
+    "EVP_rc4": "RC4",
+    "EVP_bf_cbc": "Blowfish",
+    "EVP_bf_ecb": "Blowfish",
+    "DES_ecb_encrypt": "DES",
+    "DES_cbc_encrypt": "DES",
+    "DES_ede3_cbc_encrypt": "3DES",
+    "DES_set_key": "DES",
+    "RC4": "RC4",
+    "RC4_set_key": "RC4",
+    "BF_cbc_encrypt": "Blowfish",
+    "BF_set_key": "Blowfish",
+    "mbedtls_des_init": "DES",
+    "mbedtls_des3_init": "3DES",
+    "mbedtls_arc4_init": "RC4",
+    "mbedtls_blowfish_init": "Blowfish",
+}
+
+_C_CPP_ASYM_ENC_SYMBOLS: set[str] = {
+    "RSA_public_encrypt",
+    "RSA_private_decrypt",
+    "EVP_PKEY_encrypt",
+    "EVP_PKEY_decrypt",
+    "RSA_PKCS1_OAEP_PADDING",
+    "mbedtls_rsa_pkcs1_encrypt",
+    "mbedtls_rsa_pkcs1_decrypt",
+    "mbedtls_rsa_rsaes_oaep_encrypt",
+}
+
+_STRING_STRONG_SYMMETRIC: dict[str, str] = {
+    "aes-256-gcm": "AES-256",
+    "aes-256-cbc": "AES-256",
+    "aes-256-ctr": "AES-256",
+    "aes256": "AES-256",
+    "chacha20-poly1305": "ChaCha20Poly1305",
+    "chacha20poly1305": "ChaCha20Poly1305",
+}
+
+_STRING_WEAK_SYMMETRIC: dict[str, str] = {
+    "aes-128-gcm": "AES-128",
+    "aes-128-cbc": "AES-128",
+    "aes-128-ctr": "AES-128",
+    "aes128": "AES-128",
+    "des": "DES",
+    "des-cbc": "DES",
+    "des-ecb": "DES",
+    "3des": "3DES",
+    "des-ede3": "3DES",
+    "des-ede3-cbc": "3DES",
+    "rc4": "RC4",
+    "arc4": "RC4",
+    "blowfish": "Blowfish",
+    "bf-cbc": "Blowfish",
+    "bf-ecb": "Blowfish",
+}
+
+_RUST_STRONG_SYMMETRIC: dict[str, str] = {
+    "Aes256Gcm": "AES-256",
+    "Aes256": "AES-256",
+    "AES_256_GCM": "AES-256",
+    "ChaCha20Poly1305": "ChaCha20Poly1305",
+    "CHACHA20_POLY1305": "ChaCha20Poly1305",
+}
+
+_RUST_WEAK_SYMMETRIC: dict[str, str] = {
+    "Aes128Gcm": "AES-128",
+    "Aes128": "AES-128",
+    "AES_128_GCM": "AES-128",
+    "TdesEde3": "3DES",
+    "TripleDes": "3DES",
+    "Blowfish": "Blowfish",
+}
+
+_RUST_SCOPED_WEAK_SYMMETRIC: dict[str, str] = {
+    "des::": "DES",
+    "rc4::": "RC4",
+    "blowfish::": "Blowfish",
+}
+
+_RUST_ASYM_ENC_SYMBOLS: set[str] = {
+    "Pkcs1v15Encrypt",
+    "Oaep",
+}
+
 _TS_COMMENT_TYPES = {"comment", "line_comment", "block_comment"}
 
 
@@ -192,6 +340,7 @@ def _make_finding(
     language: Language,
     algorithm: str,
     symbol: str,
+    envelope_context: EnvelopeContext | None = None,
 ) -> CryptoFinding:
     rule = ALGORITHM_RULES[algorithm]
     return CryptoFinding(
@@ -203,6 +352,7 @@ def _make_finding(
         quantum_risk=rule.quantum_risk,
         symbol=symbol,
         recommendation=rule.recommendation,
+        envelope_context=envelope_context or EnvelopeContext(),
     )
 
 
@@ -217,11 +367,34 @@ def _deduplicate(findings: list[CryptoFinding]) -> list[CryptoFinding]:
     return unique
 
 
+class _EnvelopeAccumulator:
+    def __init__(self) -> None:
+        self._strong: list[str] = []
+        self._weak: list[str] = []
+        self.has_asymmetric_encryption = False
+
+    def add_strong(self, cipher: str) -> None:
+        if cipher not in self._strong:
+            self._strong.append(cipher)
+
+    def add_weak(self, cipher: str) -> None:
+        if cipher not in self._weak:
+            self._weak.append(cipher)
+
+    def build(self) -> EnvelopeContext:
+        return EnvelopeContext(
+            strong_ciphers=tuple(self._strong),
+            weak_ciphers=tuple(self._weak),
+            has_asymmetric_encryption=self.has_asymmetric_encryption,
+        )
+
+
 class _PythonCryptoVisitor(ast.NodeVisitor):
     def __init__(self, file_path: str) -> None:
         self.file_path = file_path
         self.aliases: dict[str, str] = {}
         self.findings: list[CryptoFinding] = []
+        self.envelope = _EnvelopeAccumulator()
 
     def _resolve_name(self, node: ast.AST) -> str:
         if isinstance(node, ast.Name):
@@ -238,6 +411,52 @@ class _PythonCryptoVisitor(ast.NodeVisitor):
 
     def _match_symbol(self, resolved: str) -> str | None:
         return _PYTHON_EXACT_SYMBOLS.get(resolved)
+
+    def _record_envelope_symbol(self, resolved: str, node: ast.AST | None = None) -> None:
+        if resolved == "cryptography.hazmat.primitives.ciphers.aead.AESGCM.generate_key" and isinstance(node, ast.Call):
+            bit_length = None
+            if node.args and isinstance(node.args[0], ast.Constant):
+                bit_length = node.args[0].value
+            for kw in node.keywords:
+                if kw.arg == "bit_length" and isinstance(kw.value, ast.Constant):
+                    bit_length = kw.value.value
+            if bit_length == 128:
+                self.envelope.add_weak("AES-128")
+            else:
+                self.envelope.add_strong("AESGCM")
+            return
+
+        if resolved in _PYTHON_STRONG_SYMMETRIC:
+            self.envelope.add_strong(_PYTHON_STRONG_SYMMETRIC[resolved])
+        if resolved in _PYTHON_WEAK_SYMMETRIC:
+            self.envelope.add_weak(_PYTHON_WEAK_SYMMETRIC[resolved])
+        if resolved in _PYTHON_ASYM_ENC_SYMBOLS:
+            self.envelope.has_asymmetric_encryption = True
+
+        if isinstance(node, ast.Call) and resolved in {
+            "cryptography.hazmat.primitives.ciphers.algorithms.AES",
+            "Crypto.Cipher.AES.new",
+            "Cryptodome.Cipher.AES.new",
+        } and node.args:
+            key_node = node.args[0]
+            if isinstance(key_node, ast.Constant) and isinstance(key_node.value, (bytes, bytearray)):
+                if len(key_node.value) == 16:
+                    self.envelope.add_weak("AES-128")
+                elif len(key_node.value) == 32:
+                    self.envelope.add_strong("AES-256")
+            elif isinstance(key_node, ast.Call) and key_node.args:
+                size_arg = key_node.args[0]
+                if isinstance(size_arg, ast.Constant) and size_arg.value in (16, 32):
+                    if size_arg.value == 16:
+                        self.envelope.add_weak("AES-128")
+                    else:
+                        self.envelope.add_strong("AES-256")
+
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr in {"encrypt", "decrypt"}:
+                for arg in node.args:
+                    if isinstance(arg, ast.Call) and self._resolve_name(arg.func) == "cryptography.hazmat.primitives.asymmetric.padding.PKCS1v15":
+                        self.envelope.has_asymmetric_encryption = True
 
     def _shadow_target(self, target: ast.AST) -> None:
         if isinstance(target, ast.Name):
@@ -355,6 +574,7 @@ class _PythonCryptoVisitor(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         resolved = self._resolve_name(node.func)
+        self._record_envelope_symbol(resolved, node)
         matched = False
         if resolved in {"hashlib.new", "Crypto.Hash.new", "Cryptodome.Hash.new"} and node.args:
             arg = node.args[0]
@@ -379,6 +599,7 @@ class _PythonCryptoVisitor(ast.NodeVisitor):
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         resolved = self._resolve_name(node)
+        self._record_envelope_symbol(resolved)
         alg = self._match_symbol(resolved)
         if alg:
             self._record(node.lineno, alg, resolved)
@@ -386,11 +607,34 @@ class _PythonCryptoVisitor(ast.NodeVisitor):
         self.visit(node.value)
 
 
-def _scan_python(file_path: str, source: str) -> list[CryptoFinding]:
+def _attach_envelope(findings: list[CryptoFinding], context: EnvelopeContext) -> list[CryptoFinding]:
+    return [
+        CryptoFinding(
+            file_path=f.file_path,
+            line_number=f.line_number,
+            language=f.language,
+            algorithm=f.algorithm,
+            primitive_type=f.primitive_type,
+            quantum_risk=f.quantum_risk,
+            symbol=f.symbol,
+            recommendation=f.recommendation,
+            envelope_context=context,
+        )
+        for f in findings
+    ]
+
+
+def _scan_python_with_context(file_path: str, source: str) -> tuple[list[CryptoFinding], EnvelopeContext]:
     tree = ast.parse(source, filename=file_path)
     visitor = _PythonCryptoVisitor(file_path)
     visitor.visit(tree)
-    return _deduplicate(visitor.findings)
+    context = visitor.envelope.build()
+    return _attach_envelope(_deduplicate(visitor.findings), context), context
+
+
+def _scan_python(file_path: str, source: str) -> list[CryptoFinding]:
+    findings, _ = _scan_python_with_context(file_path, source)
+    return findings
 
 
 def _node_text(node: tree_sitter.Node, source_bytes: bytes) -> str:
@@ -465,24 +709,77 @@ def _match_rust_node(
     return None
 
 
-def _scan_tree_sitter(
+def _collect_c_cpp_envelope(
+    node: tree_sitter.Node, source_bytes: bytes, envelope: _EnvelopeAccumulator
+) -> None:
+    text = _node_text(node, source_bytes)
+    if node.type == "string_literal":
+        parent = node.parent
+        if parent and parent.type == "argument_list" and parent.parent and parent.parent.type == "call_expression":
+            func_node = parent.parent.child_by_field_name("function")
+            if func_node is not None and _node_text(func_node, source_bytes).split("::")[-1] in _C_CPP_STRING_DISPATCH_CALLS:
+                unquoted = text.strip('"').lower()
+                if unquoted in _STRING_STRONG_SYMMETRIC:
+                    envelope.add_strong(_STRING_STRONG_SYMMETRIC[unquoted])
+                if unquoted in _STRING_WEAK_SYMMETRIC:
+                    envelope.add_weak(_STRING_WEAK_SYMMETRIC[unquoted])
+        return
+
+    if node.type in {"identifier", "type_identifier"}:
+        if text in _C_CPP_STRONG_SYMMETRIC:
+            envelope.add_strong(_C_CPP_STRONG_SYMMETRIC[text])
+        if text in _C_CPP_WEAK_SYMMETRIC:
+            envelope.add_weak(_C_CPP_WEAK_SYMMETRIC[text])
+        if text in _C_CPP_ASYM_ENC_SYMBOLS:
+            envelope.has_asymmetric_encryption = True
+
+
+def _collect_rust_envelope(
+    node: tree_sitter.Node, source_bytes: bytes, vuln_imports: set[str], envelope: _EnvelopeAccumulator
+) -> None:
+    text = _node_text(node, source_bytes)
+    if node.type in {"scoped_identifier", "scoped_type_identifier"}:
+        for prefix, cipher in _RUST_SCOPED_WEAK_SYMMETRIC.items():
+            if text.startswith(prefix):
+                envelope.add_weak(cipher)
+        leaf = text.split("::")[-1]
+        if leaf in _RUST_STRONG_SYMMETRIC:
+            envelope.add_strong(_RUST_STRONG_SYMMETRIC[leaf])
+        if leaf in _RUST_WEAK_SYMMETRIC:
+            envelope.add_weak(_RUST_WEAK_SYMMETRIC[leaf])
+        if leaf in _RUST_ASYM_ENC_SYMBOLS and (leaf not in _RUST_AMBIGUOUS_SYMBOLS or text.startswith("rsa::")):
+            envelope.has_asymmetric_encryption = True
+        return
+
+    if node.type in {"identifier", "type_identifier"}:
+        if text in _RUST_STRONG_SYMMETRIC:
+            envelope.add_strong(_RUST_STRONG_SYMMETRIC[text])
+        if text in _RUST_WEAK_SYMMETRIC:
+            envelope.add_weak(_RUST_WEAK_SYMMETRIC[text])
+        if text in _RUST_ASYM_ENC_SYMBOLS and (text not in _RUST_AMBIGUOUS_SYMBOLS or text in vuln_imports):
+            envelope.has_asymmetric_encryption = True
+
+
+def _scan_tree_sitter_with_context(
     file_path: str, source_bytes: bytes, language: Language
-) -> list[CryptoFinding]:
+) -> tuple[list[CryptoFinding], EnvelopeContext]:
     parser = _TS_PARSERS[language]
     tree = parser.parse(source_bytes)
     vuln_imports = _collect_rust_vuln_imports(tree.root_node, source_bytes) if language == Language.RUST else set()
     findings: list[CryptoFinding] = []
+    envelope = _EnvelopeAccumulator()
 
     stack: list[tree_sitter.Node] = [tree.root_node]
     while stack:
         node = stack.pop()
         if node.type in _TS_COMMENT_TYPES:
             continue
-        match = (
-            _match_rust_node(node, source_bytes, vuln_imports)
-            if language == Language.RUST
-            else _match_c_cpp_node(node, source_bytes)
-        )
+        if language == Language.RUST:
+            _collect_rust_envelope(node, source_bytes, vuln_imports, envelope)
+            match = _match_rust_node(node, source_bytes, vuln_imports)
+        else:
+            _collect_c_cpp_envelope(node, source_bytes, envelope)
+            match = _match_c_cpp_node(node, source_bytes)
         if match:
             alg, symbol = match
             findings.append(
@@ -496,7 +793,37 @@ def _scan_tree_sitter(
             )
         stack.extend(reversed(node.children))
 
-    return _deduplicate(findings)
+    context = envelope.build()
+    return _attach_envelope(_deduplicate(findings), context), context
+
+
+def _scan_tree_sitter(
+    file_path: str, source_bytes: bytes, language: Language
+) -> list[CryptoFinding]:
+    findings, _ = _scan_tree_sitter_with_context(file_path, source_bytes, language)
+    return findings
+
+
+def detect_envelope_context_from_source(
+    file_path: str, raw_bytes: bytes, language: Language
+) -> EnvelopeContext:
+    if language == Language.PYTHON:
+        _, context = _scan_python_with_context(
+            file_path, raw_bytes.decode("utf-8", errors="replace")
+        )
+        return context
+    _, context = _scan_tree_sitter_with_context(file_path, raw_bytes, language)
+    return context
+
+
+def detect_envelope_context(path: str | Path) -> EnvelopeContext:
+    file_path = Path(path)
+    language = _EXTENSION_LANGUAGE.get(file_path.suffix.lower())
+    if language is None or not file_path.is_file():
+        return EnvelopeContext()
+    return detect_envelope_context_from_source(
+        file_path.as_posix(), file_path.read_bytes(), language
+    )
 
 
 def scan_file(path: str | Path) -> list[CryptoFinding]:

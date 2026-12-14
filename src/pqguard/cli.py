@@ -188,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
         for patch in plan.patches:
             for warning in patch.warnings:
                 print(
-                    f"[warning] {patch.file_path}:{patch.line_number} "
+                    f"[warning] [{patch.classification.value}] {patch.file_path}:{patch.line_number} "
                     f"({patch.original_primitive} -> {patch.target_pqc_algorithm}): {warning}",
                     file=sys.stderr,
                 )
