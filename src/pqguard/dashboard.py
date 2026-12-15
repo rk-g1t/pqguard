@@ -11,7 +11,7 @@ from pqguard import __version__
 from pqguard.cbom import build_cbom_report
 from pqguard.migrator import plan_migrations, plan_to_dict
 from pqguard.models import DashboardSummary, QuantumRisk, TLSProbeResult
-from pqguard.prober import parse_target, probe_tls
+from pqguard.prober import parse_target, probe_targets, probe_tls
 from pqguard.sarif import build_sarif_report
 from pqguard.scanner import scan_path
 
@@ -29,12 +29,13 @@ def build_dashboard_summary(
     cbom_report = build_cbom_report(target.as_posix(), findings)
     migration_plan = plan_migrations(findings, apply=False)
 
-    probe_results: list[TLSProbeResult] = []
-    probed_hosts: list[str] = []
-    for raw_host in hosts or []:
-        host, port = parse_target(raw_host)
-        probe_results.append(probe_tls(host, port=port, timeout=timeout))
-        probed_hosts.append(f"{host}:{port}")
+    parsed_hosts = [parse_target(raw_host) for raw_host in (hosts or [])]
+    probed_hosts = [f"{host}:{port}" for host, port in parsed_hosts]
+    probe_results = probe_targets(
+        [(host, port, "tls") for host, port in parsed_hosts],
+        timeout=timeout,
+        tls_probe_fn=probe_tls,
+    )
 
     sarif_target = ", ".join(probed_hosts) if probed_hosts else "none"
     sarif_report = build_sarif_report(sarif_target, probe_results)
