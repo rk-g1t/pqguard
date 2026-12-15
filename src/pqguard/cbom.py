@@ -1,5 +1,5 @@
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any
 
 from cyclonedx.model import Property
@@ -16,8 +16,13 @@ from cyclonedx.model.tool import ToolRepository
 from cyclonedx.output.json import JsonV1Dot6
 
 from pqguard import __version__
-from pqguard.models import CBOMReport, CryptoFinding, PrimitiveType
-from pqguard.rules import ALGORITHM_RULES
+from pqguard.models import CBOMReport, CryptoFinding, ExposureLevel, PrimitiveType
+from pqguard.rules import (
+    ALGORITHM_RULES,
+    EXPOSURE_MULTIPLIERS,
+    PRIMITIVE_HNDL_MULTIPLIERS,
+    data_lifetime_multiplier,
+)
 
 _PRIMITIVE_MAP: dict[PrimitiveType, CryptoPrimitive] = {
     PrimitiveType.PKE: CryptoPrimitive.PKE,
@@ -30,19 +35,56 @@ _PRIMITIVE_MAP: dict[PrimitiveType, CryptoPrimitive] = {
 }
 
 
-def compute_quantum_risk_score(findings: list[CryptoFinding]) -> float:
+def compute_quantum_risk_score(
+    findings: list[CryptoFinding],
+    *,
+    exposure: ExposureLevel | str = ExposureLevel.PUBLIC,
+    data_lifetime_years: int | float = 10,
+) -> float:
+    resolved_exposure = (
+        exposure if isinstance(exposure, ExposureLevel) else ExposureLevel(exposure)
+    )
+    lifetime_factor = data_lifetime_multiplier(data_lifetime_years)
     if not findings:
         return 0.0
-    total = sum(
-        ALGORITHM_RULES[f.algorithm].risk_weight
-        for f in findings
-        if f.algorithm in ALGORITHM_RULES
-    )
+
+    exposure_factor = EXPOSURE_MULTIPLIERS[resolved_exposure]
+    seen_counts: Counter[str] = Counter()
+    total = 0.0
+    for finding in findings:
+        rule = ALGORITHM_RULES.get(finding.algorithm)
+        if rule is None:
+            continue
+        repeat_decay = 1.0 / (1.0 + 0.15 * seen_counts[finding.algorithm])
+        seen_counts[finding.algorithm] += 1
+        hndl_factor = PRIMITIVE_HNDL_MULTIPLIERS[finding.primitive_type]
+        if finding.envelope_context.has_asymmetric_encryption:
+            hndl_factor *= 1.1
+        total += (
+            rule.risk_weight
+            * hndl_factor
+            * exposure_factor
+            * lifetime_factor
+            * repeat_decay
+        )
     return round(min(100.0, total), 2)
 
 
-def build_cbom_report(target_path: str, findings: list[CryptoFinding]) -> CBOMReport:
-    risk_score = compute_quantum_risk_score(findings)
+def build_cbom_report(
+    target_path: str,
+    findings: list[CryptoFinding],
+    *,
+    exposure: ExposureLevel | str = ExposureLevel.PUBLIC,
+    data_lifetime_years: int = 10,
+) -> CBOMReport:
+    resolved_exposure = (
+        exposure if isinstance(exposure, ExposureLevel) else ExposureLevel(exposure)
+    )
+    risk_score = compute_quantum_risk_score(
+        findings,
+        exposure=resolved_exposure,
+        data_lifetime_years=data_lifetime_years,
+    )
     grouped: dict[tuple[str, PrimitiveType], list[CryptoFinding]] = defaultdict(list)
     for finding in findings:
         grouped[(finding.algorithm, finding.primitive_type)].append(finding)
@@ -94,6 +136,11 @@ def build_cbom_report(target_path: str, findings: list[CryptoFinding]) -> CBOMRe
                 Property(name="pqguard:target_path", value=target_path),
                 Property(name="pqguard:quantum_risk_score", value=str(risk_score)),
                 Property(name="pqguard:finding_count", value=str(len(findings))),
+                Property(name="pqguard:exposure", value=resolved_exposure.value),
+                Property(
+                    name="pqguard:data_lifetime_years",
+                    value=str(data_lifetime_years),
+                ),
             ],
         ),
         components=components,
@@ -105,4 +152,6 @@ def build_cbom_report(target_path: str, findings: list[CryptoFinding]) -> CBOMRe
         findings=findings,
         quantum_risk_score=risk_score,
         bom_json=bom_json,
+        exposure=resolved_exposure,
+        data_lifetime_years=data_lifetime_years,
     )

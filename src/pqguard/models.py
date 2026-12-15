@@ -28,6 +28,12 @@ class QuantumRisk(str, Enum):
     LOW = "low"
 
 
+class ExposureLevel(str, Enum):
+    PUBLIC = "public"
+    INTERNAL = "internal"
+    AIRGAPPED = "airgapped"
+
+
 @dataclass(frozen=True)
 class IgnoreRule:
     pattern: str
@@ -61,6 +67,8 @@ class CBOMReport:
     findings: list[CryptoFinding] = field(default_factory=list)
     quantum_risk_score: float = 0.0
     bom_json: dict[str, Any] = field(default_factory=dict)
+    exposure: ExposureLevel = ExposureLevel.PUBLIC
+    data_lifetime_years: int = 10
 
 
 class ProbeSeverity(str, Enum):

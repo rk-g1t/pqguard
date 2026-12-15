@@ -1,6 +1,30 @@
 from dataclasses import dataclass
 
-from pqguard.models import PrimitiveType, QuantumRisk
+from pqguard.models import ExposureLevel, PrimitiveType, QuantumRisk
+
+EXPOSURE_MULTIPLIERS: dict[ExposureLevel, float] = {
+    ExposureLevel.PUBLIC: 1.0,
+    ExposureLevel.INTERNAL: 0.65,
+    ExposureLevel.AIRGAPPED: 0.30,
+}
+
+PRIMITIVE_HNDL_MULTIPLIERS: dict[PrimitiveType, float] = {
+    PrimitiveType.PKE: 1.25,
+    PrimitiveType.KEM: 1.25,
+    PrimitiveType.KEY_AGREE: 1.25,
+    PrimitiveType.SIGNATURE: 0.85,
+    PrimitiveType.HASH: 0.75,
+    PrimitiveType.UNKNOWN: 0.65,
+    PrimitiveType.OTHER: 0.65,
+}
+
+
+def data_lifetime_multiplier(years: int | float) -> float:
+    if years < 0:
+        raise ValueError("data_lifetime_years must be non-negative")
+    if years <= 10:
+        return 0.2 + 0.08 * years
+    return min(1.5, 1.0 + 0.025 * (years - 10.0))
 
 
 @dataclass(frozen=True)
