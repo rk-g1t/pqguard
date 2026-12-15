@@ -114,6 +114,82 @@ _TARGET_SPECS: dict[str, _TargetSpec] = {
 
 _RSA_KEM_HINTS = ("encrypt", "decrypt", "oaep", "pkcs1_oaep")
 _RSA_SIG_HINTS = ("sign", "pkcs1_15", "pkcs1v15sign", "verify")
+_DB_WIDTH_RE = re.compile(
+    r"\b((?:VARCHAR|CHAR|VARBINARY|BINARY|String)\s*\(\s*(\d+)\s*\)|max_length\s*=\s*(\d+))",
+    re.IGNORECASE,
+)
+_FIXED_BUF_RE = re.compile(
+    r"(\b(?:uint8_t|char)\s+\w+\s*\[\s*(\d+)\s*\]|\[u8;\s*(\d+)\s*\]|\bbytearray\(\s*(\d+)\s*\))"
+)
+_JWT_COSE_RE = re.compile(r"\b(jwt|jws|cose)\b", re.IGNORECASE)
+_HASH_ML_DSA_RE = re.compile(r"\bhash[-_]?ml[-_]?dsa\b|\bhashmldsa\b", re.IGNORECASE)
+_PURE_ML_DSA_RE = re.compile(r"(?<![a-z0-9_-])ml[-_]?dsa(?:[-_]?(?:44|65|87))?\b", re.IGNORECASE)
+
+
+def _detect_fixed_width_buffer_warnings(raw_text: str) -> list[str]:
+    warnings: list[str] = []
+    seen: set[str] = set()
+
+    for match in _DB_WIDTH_RE.finditer(raw_text):
+        size_str = match.group(2) or match.group(3)
+        if size_str and int(size_str) < 3500:
+            label = match.group(1)
+            if label not in seen:
+                seen.add(label)
+                warnings.append(
+                    f"Fixed-width DB column ({label}): ML-DSA-65 signatures (3,309B) and "
+                    "ML-KEM-768 keys (1,184B) exceed small fixed-width schemas."
+                )
+
+    for match in _FIXED_BUF_RE.finditer(raw_text):
+        size_str = match.group(2) or match.group(3) or match.group(4)
+        if size_str and int(size_str) < 4096:
+            label = match.group(1)
+            if label not in seen:
+                seen.add(label)
+                warnings.append(
+                    f"Fixed-width packet/byte buffer ({label}): resize buffers below 4,096B before "
+                    "storing ML-KEM ciphertexts (1,088B) or ML-DSA signatures (3,309B)."
+                )
+
+    jwt_match = _JWT_COSE_RE.search(raw_text)
+    if jwt_match and "JWT" not in seen:
+        seen.add("JWT")
+        warnings.append(
+            f"JWT/COSE token wire budget ({jwt_match.group(1).upper()}): ML-DSA-65 signatures (3,309B) "
+            "inflate bearer tokens and HTTP headers past common 4 KB proxy/cookie limits."
+        )
+
+    return warnings
+
+
+def _detect_mldsa_mode_mismatches(
+    findings: list[CryptoFinding],
+    file_texts: dict[str, str],
+    patches: list[MigrationPatch],
+) -> list[str]:
+    has_hash_mldsa = any(f.algorithm == "HashML-DSA" for f in findings) or any(
+        _HASH_ML_DSA_RE.search(text) for text in file_texts.values()
+    )
+    if not has_hash_mldsa:
+        return []
+
+    has_pure_mldsa = any(
+        "ML-DSA" in patch.target_pqc_algorithm for patch in patches
+    ) or any(
+        _PURE_ML_DSA_RE.search(_HASH_ML_DSA_RE.sub(" ", text))
+        for text in file_texts.values()
+    )
+    if has_pure_mldsa:
+        return [
+            "Pure ML-DSA vs. HashML-DSA compatibility mismatch: FIPS 204 defines distinct OIDs "
+            "and domain-separation prefixes for ML-DSA and HashML-DSA; standardize signing and "
+            "verification endpoints on one mode."
+        ]
+    return [
+        "HashML-DSA prehashed mode detected: verify peer, HSM, and PKCS#11 support because "
+        "HashML-DSA does not verify against pure ML-DSA endpoints."
+    ]
 
 
 def _classify_finding(
@@ -538,6 +614,8 @@ def build_migration(
     patches: list[MigrationPatch] = []
     skipped: list[CryptoFinding] = []
     coalesced_diffs: list[str] = []
+    wire_warnings: list[str] = []
+    file_texts: dict[str, str] = {}
 
     by_file: dict[str, list[CryptoFinding]] = defaultdict(list)
     for finding in findings:
@@ -552,6 +630,12 @@ def build_migration(
 
         raw_bytes = path.read_bytes()
         raw_text = raw_bytes.decode("utf-8", errors="replace")
+        file_texts[file_path] = raw_text
+        buffer_warnings = _detect_fixed_width_buffer_warnings(raw_text)
+        for warning in buffer_warnings:
+            scoped_warning = f"{file_path}: {warning}"
+            if scoped_warning not in wire_warnings:
+                wire_warnings.append(scoped_warning)
         orig_bodies, endings = _split_lines_preserve_endings(raw_text)
         current_bodies = list(orig_bodies)
         file_changed = False
@@ -590,6 +674,7 @@ def build_migration(
             single_patched_bodies[line_idx] = patched_line
             patch_diff = _build_unified_diff(file_path, orig_bodies, single_patched_bodies)
             symmetric_ciphers = list(dict.fromkeys([*context.weak_ciphers, *context.strong_ciphers]))
+            combined_warnings = list(dict.fromkeys([*spec.warnings, *buffer_warnings]))
 
             patches.append(
                 MigrationPatch(
@@ -599,7 +684,7 @@ def build_migration(
                     target_pqc_algorithm=spec.target_algorithm,
                     unified_diff=patch_diff,
                     confidence=confidence,
-                    warnings=list(spec.warnings),
+                    warnings=combined_warnings,
                     classification=classification,
                     symmetric_ciphers=symmetric_ciphers,
                 )
@@ -618,10 +703,15 @@ def build_migration(
                 )
                 path.write_text(rebuilt, encoding="utf-8")
 
+    for warning in _detect_mldsa_mode_mismatches(findings, file_texts, patches):
+        if warning not in wire_warnings:
+            wire_warnings.append(warning)
+
     plan = MigrationPlan(
         findings_analyzed=len(findings),
         patches=patches,
         skipped_findings=skipped,
+        wire_warnings=wire_warnings,
     )
     return plan, "\n".join(coalesced_diffs)
 
@@ -644,6 +734,7 @@ def plan_to_dict(plan: MigrationPlan, *, applied: bool = False) -> dict[str, Any
         "applied": applied,
         "patch_count": len(plan.patches),
         "skipped_count": len(plan.skipped_findings),
+        "wire_warnings": list(plan.wire_warnings),
         "patches": [
             {
                 "file_path": p.file_path,

@@ -3,9 +3,15 @@ import socket
 import ssl
 import struct
 
-from pqguard.models import ProbeSeverity, ProbeStatus, TLSProbeResult
+from pqguard.models import CertChainBudget, ProbeSeverity, ProbeStatus, TLSProbeResult
 
 SINGLE_PACKET_MSS = 1440
+CERT_CHAIN_BLOAT_THRESHOLD_BYTES = 10240
+_PQC_CERT_SIG_BYTES: dict[str, tuple[int, int]] = {
+    "ML-DSA-44": (1312, 2420),
+    "ML-DSA-65": (1952, 3309),
+    "ML-DSA-87": (2592, 4627),
+}
 _HRR_RANDOM = bytes.fromhex("cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c")
 _SSH_PQC_KEX_PREFIXES = ("mlkem", "sntrup761")
 
@@ -277,6 +283,36 @@ def _build_inconclusive_result(
     )
 
 
+def estimate_cert_chain_budget(
+    chain_certs: int = 3,
+    *,
+    pqc_algorithm: str = "ML-DSA-44",
+    classical_bytes: int | None = None,
+    include_sct: bool = True,
+) -> CertChainBudget:
+    if chain_certs < 1:
+        raise ValueError("chain_certs must be at least 1")
+    normalized_alg = pqc_algorithm.upper()
+    if normalized_alg not in _PQC_CERT_SIG_BYTES:
+        raise ValueError(f"Unsupported PQC signature algorithm: {pqc_algorithm}")
+
+    pk_bytes, sig_bytes = _PQC_CERT_SIG_BYTES[normalized_alg]
+    sct_bytes = 300 if include_sct else 0
+    resolved_classical = (
+        classical_bytes if classical_bytes is not None else (chain_certs * 650 + sct_bytes)
+    )
+    estimated_pqc = chain_certs * (pk_bytes + sig_bytes + 400) + sct_bytes
+    return CertChainBudget(
+        signature_algorithm=normalized_alg,
+        chain_certs=chain_certs,
+        classical_bytes=resolved_classical,
+        estimated_pqc_bytes=estimated_pqc,
+        delta_bytes=estimated_pqc - resolved_classical,
+        bloat_risk=estimated_pqc > CERT_CHAIN_BLOAT_THRESHOLD_BYTES,
+        threshold_bytes=CERT_CHAIN_BLOAT_THRESHOLD_BYTES,
+    )
+
+
 def _finalize_tls_result(
     host: str,
     port: int,
@@ -287,10 +323,18 @@ def _finalize_tls_result(
     protocol: str,
     client_hello_bytes: int,
     is_hrr: bool,
+    cert_sig_alg: str = "ML-DSA-44",
+    chain_certs: int = 3,
+    classical_cert_bytes: int | None = None,
 ) -> TLSProbeResult:
     is_tls13 = tls_version == "TLSv1.3"
     pqc_hybrid_supported = is_tls13 and is_pqc_hybrid_group(negotiated_group)
     classical_fallback_detected = not pqc_hybrid_supported
+    cert_budget = estimate_cert_chain_budget(
+        chain_certs=chain_certs,
+        pqc_algorithm=cert_sig_alg,
+        classical_bytes=classical_cert_bytes,
+    )
 
     if pqc_hybrid_supported:
         severity = ProbeSeverity.NONE
@@ -320,10 +364,20 @@ def _finalize_tls_result(
         mtu_exceeded=client_hello_bytes > SINGLE_PACKET_MSS,
         hello_retry_requested=is_hrr,
         supported_groups=supported_groups,
+        classical_cert_chain_bytes=cert_budget.classical_bytes,
+        estimated_pqc_cert_chain_bytes=cert_budget.estimated_pqc_bytes,
+        cert_chain_bloat_risk=cert_budget.bloat_risk,
+        signature_algorithm=cert_budget.signature_algorithm,
     )
 
 
-def probe_tls(host: str, port: int = 443, timeout: float = 5.0) -> TLSProbeResult:
+def probe_tls(
+    host: str,
+    port: int = 443,
+    timeout: float = 5.0,
+    *,
+    cert_sig_alg: str = "ML-DSA-44",
+) -> TLSProbeResult:
     client_hello_bytes = len(build_tls13_client_hello(host))
     try:
         tls_version, cipher_suite, negotiated_group = _ssl_handshake(host, port, timeout)
@@ -359,6 +413,7 @@ def probe_tls(host: str, port: int = 443, timeout: float = 5.0) -> TLSProbeResul
         protocol="tls",
         client_hello_bytes=client_hello_bytes,
         is_hrr=is_hrr,
+        cert_sig_alg=cert_sig_alg,
     )
 
 
@@ -432,7 +487,12 @@ def _recv_text_chunk(sock: socket.socket) -> str:
 
 
 def probe_starttls(
-    host: str, port: int = 587, timeout: float = 5.0, *, starttls_protocol: str = "smtp"
+    host: str,
+    port: int = 587,
+    timeout: float = 5.0,
+    *,
+    starttls_protocol: str = "smtp",
+    cert_sig_alg: str = "ML-DSA-44",
 ) -> TLSProbeResult:
     client_hello_bytes = len(build_tls13_client_hello(host))
     mode = starttls_protocol.lower()
@@ -480,4 +540,5 @@ def probe_starttls(
         protocol="starttls",
         client_hello_bytes=client_hello_bytes,
         is_hrr=False,
+        cert_sig_alg=cert_sig_alg,
     )

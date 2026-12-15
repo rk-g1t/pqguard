@@ -87,6 +87,17 @@ class ProbeStatus(str, Enum):
 
 
 @dataclass(frozen=True)
+class CertChainBudget:
+    signature_algorithm: str
+    chain_certs: int
+    classical_bytes: int
+    estimated_pqc_bytes: int
+    delta_bytes: int
+    bloat_risk: bool
+    threshold_bytes: int = 10240
+
+
+@dataclass(frozen=True)
 class TLSProbeResult:
     host: str
     port: int
@@ -103,6 +114,10 @@ class TLSProbeResult:
     hello_retry_requested: bool = False
     supported_groups: tuple[str, ...] = ()
     error: str | None = None
+    classical_cert_chain_bytes: int = 0
+    estimated_pqc_cert_chain_bytes: int = 0
+    cert_chain_bloat_risk: bool = False
+    signature_algorithm: str = "unknown"
 
     def __post_init__(self) -> None:
         if self.status is None:
@@ -153,6 +168,7 @@ class MigrationPlan:
     findings_analyzed: int
     patches: list[MigrationPatch] = field(default_factory=list)
     skipped_findings: list[CryptoFinding] = field(default_factory=list)
+    wire_warnings: list[str] = field(default_factory=list)
 
 
 @dataclass

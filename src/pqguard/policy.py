@@ -47,6 +47,11 @@ _TLS_RULE_DOCS: dict[str, tuple[str, str, str]] = {
         "Endpoint negotiated TLS 1.3 with a post-quantum hybrid key exchange group (such as X25519MLKEM768).",
         "No action required; keep monitoring for classical fallback or middlebox resets.",
     ),
+    "PQG-TLS-005": (
+        "CertChainWireBudgetExceeded (MEDIUM)",
+        "Estimated post-quantum TLS certificate chain exceeds the 10 KB (10,240B) handshake wire budget.",
+        "Reduce intermediate chain depth, evaluate ML-DSA-44 vs ML-DSA-65, or adopt Merkle Tree Certificates (MTC).",
+    ),
 }
 
 
