@@ -95,6 +95,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Connection timeout in seconds (default: 5.0).",
     )
     probe_parser.add_argument(
+        "--cert-sig-alg",
+        choices=["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"],
+        default="ML-DSA-44",
+        help="Target PQC signature algorithm for TLS cert-chain bloat estimation (default: ML-DSA-44).",
+    )
+    probe_parser.add_argument(
         "-o",
         "--output",
         help="Write SARIF output to file instead of stdout.",
@@ -244,10 +250,16 @@ def main(argv: list[str] | None = None) -> int:
                 probe_result = probe_ssh(host, port=port, timeout=args.timeout)
             elif args.protocol == "starttls":
                 probe_result = probe_starttls(
-                    host, port=port, timeout=args.timeout, starttls_protocol=args.starttls_mode
+                    host,
+                    port=port,
+                    timeout=args.timeout,
+                    starttls_protocol=args.starttls_mode,
+                    cert_sig_alg=args.cert_sig_alg,
                 )
             else:
-                probe_result = probe_tls(host, port=port, timeout=args.timeout)
+                probe_result = probe_tls(
+                    host, port=port, timeout=args.timeout, cert_sig_alg=args.cert_sig_alg
+                )
         except (ValueError, OSError) as exc:
             print(f"Error probing {args.target}: {exc}", file=sys.stderr)
             return 1
@@ -279,6 +291,8 @@ def main(argv: list[str] | None = None) -> int:
                     f"({patch.original_primitive} -> {patch.target_pqc_algorithm}): {warning}",
                     file=sys.stderr,
                 )
+        for wire_warning in plan.wire_warnings:
+            print(f"[wire-budget] {wire_warning}", file=sys.stderr)
         return 0
 
     if args.command in ("dashboard", "report"):

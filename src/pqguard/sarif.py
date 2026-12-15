@@ -81,6 +81,24 @@ _RULES: list[dict[str, Any]] = [
         },
     },
     {
+        "id": "PQG-TLS-005",
+        "name": "CertChainWireBudgetExceeded",
+        "shortDescription": {
+            "text": "Estimated post-quantum TLS certificate chain exceeds the 10 KB handshake wire budget."
+        },
+        "fullDescription": {
+            "text": "Transitioning a multi-certificate chain to ML-DSA-44 or ML-DSA-65 expands the handshake past 10,240 bytes, risking legacy client and middlebox failures."
+        },
+        "help": {
+            "text": "Minimize intermediate depth, prefer ML-DSA-44 or Merkle Tree Certificates (MTC), and test handshake size limits.",
+        },
+        "defaultConfiguration": {"level": "warning"},
+        "properties": {
+            "tags": ["security", "cryptography", "post-quantum", "tls"],
+            "security-severity": "5.0",
+        },
+    },
+    {
         "id": "PQG-SSH-001",
         "name": "ClassicalSSHKexFallback",
         "shortDescription": {
@@ -184,33 +202,55 @@ def build_sarif_report(target: str, results: list[TLSProbeResult]) -> SARIFRepor
             "mtu_exceeded": result.mtu_exceeded,
             "hello_retry_requested": result.hello_retry_requested,
             "supported_groups": list(result.supported_groups),
+            "classical_cert_chain_bytes": result.classical_cert_chain_bytes,
+            "estimated_pqc_cert_chain_bytes": result.estimated_pqc_cert_chain_bytes,
+            "cert_chain_bloat_risk": result.cert_chain_bloat_risk,
+            "signature_algorithm": result.signature_algorithm,
         }
         if result.error is not None:
             props["error"] = result.error
+        location_entry = [
+            {
+                "physicalLocation": {
+                    "artifactLocation": {
+                        "uri": f"{result.protocol}://{result.host}:{result.port}",
+                    }
+                },
+                "logicalLocations": [
+                    {
+                        "name": f"{result.host}:{result.port}",
+                        "kind": "endpoint",
+                    }
+                ],
+            }
+        ]
         sarif_results.append(
             {
                 "ruleId": rule_id,
                 "level": level,
                 "kind": kind,
                 "message": {"text": message},
-                "locations": [
-                    {
-                        "physicalLocation": {
-                            "artifactLocation": {
-                                "uri": f"{result.protocol}://{result.host}:{result.port}",
-                            }
-                        },
-                        "logicalLocations": [
-                            {
-                                "name": f"{result.host}:{result.port}",
-                                "kind": "endpoint",
-                            }
-                        ],
-                    }
-                ],
+                "locations": location_entry,
                 "properties": props,
             }
         )
+        if result.cert_chain_bloat_risk and result.status != ProbeStatus.INCONCLUSIVE:
+            sarif_results.append(
+                {
+                    "ruleId": "PQG-TLS-005",
+                    "level": "warning",
+                    "kind": "fail",
+                    "message": {
+                        "text": (
+                            f"{result.host}:{result.port} estimated {result.signature_algorithm} certificate chain "
+                            f"({result.estimated_pqc_cert_chain_bytes}B vs. {result.classical_cert_chain_bytes}B classical) "
+                            "exceeds 10,240B (10 KB) handshake wire budget."
+                        )
+                    },
+                    "locations": location_entry,
+                    "properties": props,
+                }
+            )
 
     sarif_json: dict[str, Any] = {
         "$schema": SARIF_SCHEMA_URL,
