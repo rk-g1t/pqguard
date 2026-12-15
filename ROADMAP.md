@@ -1,6 +1,6 @@
 # PQGuard Security and Migration Roadmap
 
-Baseline: `v0.5.0` (`pqguard` CLI, 8-language AST and tree-sitter CBOM scanner, HNDL risk engine, CycloneDX 1.6 and 1.7 CBOM, fail-closed OPA/Rego policy export, active TLS/SSH/STARTTLS and passive PCAP/Nmap probing with >10 KB cert-chain checks, crypto-agile auto-migrator with reversible `--verify` loop, and local dashboard REST API).
+Baseline: `v0.6.0` (`pqguard` CLI, 8-language AST and tree-sitter CBOM/SARIF scanner with X.509/PKCS#12, `sshd_config`/`java.security`, and Docker/OCI layer inspection, HNDL risk engine, CycloneDX 1.6 and 1.7 CBOM, fail-closed OPA/Rego policy export, active TLS/SSH/STARTTLS and passive TLS/SSH PCAP/Nmap probing with live cert-chain sizing, crypto-agile auto-migrator with reversible `--verify` loop, and local dashboard REST API).
 
 Mission: Help engineering teams discover quantum-vulnerable cryptography across code, configs, and live network endpoints, then migrate to NIST post-quantum standards (FIPS 203 ML-KEM, FIPS 204 ML-DSA, FIPS 205 SLH-DSA) without breaking production middleboxes, exceeding wire budgets, or introducing silent classical fallbacks.
 
@@ -13,8 +13,8 @@ flowchart LR
     v02["v0.2.0 (Shipped)<br/>Envelope Classification"] --> v03["v0.3.0 (Shipped)<br/>Precision, CI Gate, MTU/HRR, SSH/STARTTLS"]
     v03 --> v04["v0.4.0 (Shipped)<br/>HNDL Risk, >10KB Cert Bloat, Go/JS/TS/Java, PCAP/Nmap, CDX 1.7, Rego"]
     v04 --> v05["v0.5.0 (Shipped)<br/>Crypto-Agile Wrappers, Post-Apply Test Loop, Dashboard API"]
-    v05 --> v06["v0.6.0 (Next)<br/>X.509/OCI Scan, Scan SARIF, Live Cert Chain, PCAP SSH"]
-    v06 --> v07["v0.7.0 (Planned)<br/>Concurrent Probing, Probe Gate, LICENSE, Action, CI/Docker"]
+    v05 --> v06["v0.6.0 (Shipped)<br/>X.509/OCI Scan, Scan SARIF, Live Cert Chain, PCAP SSH"]
+    v06 --> v07["v0.7.0 (Next)<br/>Concurrent Probing, Probe Gate, LICENSE, Action, CI/Docker"]
     v07 --> v08["v0.8.0 (Planned)<br/>Multi-Repo Fleet, PR Bot, KMS/HSM Drift, MTC Probing"]
     v08 --> v10["v1.0.0 (Target)<br/>Cross-OS Freeze, Frozen Schemas and Governance"]
 ```
@@ -94,7 +94,7 @@ flowchart TD
 - **Dashboard API & Ownership Tracking (`dashboard.py`, `cli.py`)**:
   - Added JSON REST API endpoints (`/api/history`, `/api/burndown`, `/api/owners`, `/api/scans`), JSON snapshot persistence (`--history-file`), and `--service`/`--owner` tags.
 
-### v0.6.0 (Next): Artifact Scanning & Competitor Parity
+### v0.6.0 (Shipped): Artifact Scanning & Competitor Parity
 Goal: Close discovery and runtime measurement gaps identified against `cbomkit-theia`, `PQCensus`, `KEMtrail`, and `pqcutils` before scaling to fleet orchestration.
 
 - **Artifact, Certificate & Container Scanning (`scanner.py`)**:
@@ -105,7 +105,7 @@ Goal: Close discovery and runtime measurement gaps identified against `cbomkit-t
 - **Live Certificate Chain Measurement (`prober.py`)**:
   - Read real peer certificate chains via `tls_sock.get_verified_chain()` / `getpeercert(binary_form=True)` during `probe_tls` so `classical_cert_chain_bytes` and `estimated_pqc_cert_chain_bytes` reflect actual server chain depth.
 
-### v0.7.0 (Planned): Scale, CI/CD & Distribution Readiness
+### v0.7.0 (Next): Scale, CI/CD & Distribution Readiness
 Goal: Match production distribution, cross-platform verification, and bulk probing speed before `v1.0.0`.
 
 - **Concurrent Fleet Probing & Probe CI Gating (`prober.py`, `cli.py`)**:
