@@ -8,6 +8,10 @@ class Language(str, Enum):
     C = "c"
     CPP = "cpp"
     RUST = "rust"
+    GO = "go"
+    JAVASCRIPT = "javascript"
+    TYPESCRIPT = "typescript"
+    JAVA = "java"
     CONFIG = "config"
 
 

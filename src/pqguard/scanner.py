@@ -5,7 +5,11 @@ import re
 import tree_sitter
 import tree_sitter_c
 import tree_sitter_cpp
+import tree_sitter_go
+import tree_sitter_java
+import tree_sitter_javascript
 import tree_sitter_rust
+import tree_sitter_typescript
 
 from pqguard.models import CryptoFinding, EnvelopeContext, Language
 from pqguard.policy import (
@@ -27,13 +31,34 @@ _EXTENSION_LANGUAGE: dict[str, Language] = {
     ".hh": Language.CPP,
     ".hxx": Language.CPP,
     ".rs": Language.RUST,
+    ".go": Language.GO,
+    ".js": Language.JAVASCRIPT,
+    ".mjs": Language.JAVASCRIPT,
+    ".cjs": Language.JAVASCRIPT,
+    ".jsx": Language.JAVASCRIPT,
+    ".ts": Language.TYPESCRIPT,
+    ".tsx": Language.TYPESCRIPT,
+    ".mts": Language.TYPESCRIPT,
+    ".cts": Language.TYPESCRIPT,
+    ".java": Language.JAVA,
 }
 
 _TS_PARSERS: dict[Language, tree_sitter.Parser] = {
     Language.C: tree_sitter.Parser(tree_sitter.Language(tree_sitter_c.language())),
     Language.CPP: tree_sitter.Parser(tree_sitter.Language(tree_sitter_cpp.language())),
     Language.RUST: tree_sitter.Parser(tree_sitter.Language(tree_sitter_rust.language())),
+    Language.GO: tree_sitter.Parser(tree_sitter.Language(tree_sitter_go.language())),
+    Language.JAVASCRIPT: tree_sitter.Parser(
+        tree_sitter.Language(tree_sitter_javascript.language())
+    ),
+    Language.TYPESCRIPT: tree_sitter.Parser(
+        tree_sitter.Language(tree_sitter_typescript.language_typescript())
+    ),
+    Language.JAVA: tree_sitter.Parser(tree_sitter.Language(tree_sitter_java.language())),
 }
+_TSX_PARSER = tree_sitter.Parser(
+    tree_sitter.Language(tree_sitter_typescript.language_tsx())
+)
 
 _PYTHON_EXACT_SYMBOLS: dict[str, str] = {
     "hashlib.md5": "MD5",
@@ -345,6 +370,131 @@ _RUST_ASYM_ENC_SYMBOLS: set[str] = {
 }
 
 _TS_COMMENT_TYPES = {"comment", "line_comment", "block_comment"}
+
+_GO_IMPORT_MAP: dict[str, str] = {
+    "crypto/rsa": "RSA",
+    "crypto/ecdsa": "ECDSA",
+    "crypto/ecdh": "ECDH",
+    "crypto/elliptic": "ECC",
+    "crypto/dsa": "DSA",
+    "crypto/md5": "MD5",
+    "crypto/sha1": "SHA-1",
+}
+
+_GO_PKG_MAP: dict[str, str] = {
+    "rsa": "RSA",
+    "ecdsa": "ECDSA",
+    "ecdh": "ECDH",
+    "elliptic": "ECC",
+    "dsa": "DSA",
+    "md5": "MD5",
+    "sha1": "SHA-1",
+}
+
+_JS_CLASSICAL_IMPORTS: dict[str, str] = {
+    "node-rsa": "RSA",
+    "jsrsasign": "RSA",
+    "elliptic": "ECC",
+}
+
+_JS_DISPATCH_CALLS: set[str] = {
+    "createHash",
+    "createHmac",
+    "createSign",
+    "createVerify",
+    "generateKeyPair",
+    "generateKeyPairSync",
+    "createCipheriv",
+    "generateKey",
+    "sign",
+    "verify",
+    "encrypt",
+    "decrypt",
+    "deriveKey",
+    "digest",
+}
+
+_JAVA_DISPATCH_RECEIVERS: set[str] = {
+    "KEM",
+    "KDF",
+    "KeyPairGenerator",
+    "KeyGenerator",
+    "KeyAgreement",
+    "Signature",
+    "Cipher",
+    "MessageDigest",
+}
+
+_JAVA_BC_CLASS_MAP: dict[str, str] = {
+    "RSAKeyPairGenerator": "RSA",
+    "RSABlindedEngine": "RSA",
+    "RSAEngine": "RSA",
+    "OAEPEncoding": "RSA",
+    "PKCS1Encoding": "RSA",
+    "ECKeyPairGenerator": "ECC",
+    "ECDSASigner": "ECDSA",
+    "ECDHBasicAgreement": "ECDH",
+    "ECDHCBasicAgreement": "ECDH",
+    "DSAKeyPairGenerator": "DSA",
+    "DSASigner": "DSA",
+    "DHKeyPairGenerator": "DH",
+    "DHBasicAgreement": "DH",
+    "MD5Digest": "MD5",
+    "SHA1Digest": "SHA-1",
+    "KyberKeyPairGenerator": "KyberDraft",
+    "KyberKEMGenerator": "KyberDraft",
+    "HashMLDSASigner": "HashML-DSA",
+}
+
+_SAFE_PQC_SUBSTRINGS = (
+    "ml-kem",
+    "ml_kem",
+    "mlkem",
+    "ml-dsa",
+    "ml_dsa",
+    "mldsa",
+    "slh-dsa",
+    "slh_dsa",
+    "slhdsa",
+    "sha-256",
+    "sha256",
+    "sha-384",
+    "sha384",
+    "sha-512",
+    "sha512",
+    "sha3-256",
+    "hkdf-sha256",
+)
+
+
+def _classify_crypto_string(raw_value: str) -> str | None:
+    lower = raw_value.strip().strip("\"'`").lower()
+    if not lower:
+        return None
+    pqc_marker = _classify_pqc_marker(lower)
+    if pqc_marker is not None:
+        return pqc_marker
+    if any(safe in lower for safe in _SAFE_PQC_SUBSTRINGS):
+        return None
+    if lower in _STRING_ALG_MAP:
+        return _STRING_ALG_MAP[lower]
+    if lower in {"dhkem", "xdh", "x25519", "x448"} or "ecdh" in lower:
+        return "ECDH"
+    if "ecdsa" in lower:
+        return "ECDSA"
+    if lower == "ec":
+        return "ECC"
+    if "rsa" in lower:
+        return "RSA"
+    if "dsa" in lower:
+        return "DSA"
+    if lower in {"dh", "diffiehellman"}:
+        return "DH"
+    if "md5" in lower:
+        return "MD5"
+    if "sha1" in lower or "sha-1" in lower:
+        return "SHA-1"
+    return None
 
 
 def _make_finding(
@@ -834,10 +984,225 @@ def _collect_rust_envelope(
             envelope.has_asymmetric_encryption = True
 
 
+def _collect_go_envelope(
+    node: tree_sitter.Node, source_bytes: bytes, envelope: _EnvelopeAccumulator
+) -> None:
+    if node.type != "selector_expression":
+        return
+    text = _node_text(node, source_bytes)
+    if text in {"cipher.NewGCM", "aes.NewCipher"}:
+        envelope.add_strong("AESGCM" if text == "cipher.NewGCM" else "AES-256")
+    elif text == "chacha20poly1305.New":
+        envelope.add_strong("ChaCha20Poly1305")
+    elif text == "des.NewCipher":
+        envelope.add_weak("DES")
+    elif text == "des.NewTripleDESCipher":
+        envelope.add_weak("3DES")
+    elif text == "rc4.NewCipher":
+        envelope.add_weak("RC4")
+    elif text in {"rsa.EncryptOAEP", "rsa.EncryptPKCS1v15"}:
+        envelope.has_asymmetric_encryption = True
+
+
+def _match_go_node(node: tree_sitter.Node, source_bytes: bytes) -> tuple[str, str] | None:
+    if node.type == "import_spec":
+        path_node = node.child_by_field_name("path")
+        if path_node is None:
+            return None
+        pkg_path = _node_text(path_node, source_bytes).strip('"')
+        if pkg_path in _GO_IMPORT_MAP:
+            return _GO_IMPORT_MAP[pkg_path], pkg_path
+        pqc_marker = _classify_pqc_marker(pkg_path)
+        if pqc_marker is not None:
+            return pqc_marker, pkg_path
+        return None
+
+    if node.type == "selector_expression":
+        operand = node.child_by_field_name("operand")
+        if operand is None:
+            return None
+        pkg_name = _node_text(operand, source_bytes)
+        full_text = _node_text(node, source_bytes)
+        if pkg_name in _GO_PKG_MAP:
+            return _GO_PKG_MAP[pkg_name], full_text
+        pqc_marker = _classify_pqc_marker(pkg_name)
+        if pqc_marker is not None:
+            return pqc_marker, full_text
+    return None
+
+
+def _js_call_parts(
+    node: tree_sitter.Node, source_bytes: bytes
+) -> tuple[str, str, list[tree_sitter.Node]] | None:
+    if node.type != "call_expression":
+        return None
+    func_node = node.child_by_field_name("function")
+    args_node = node.child_by_field_name("arguments")
+    if func_node is None or args_node is None:
+        return None
+    args = [c for c in args_node.named_children if c.type not in _TS_COMMENT_TYPES]
+    if func_node.type == "member_expression":
+        obj_node = func_node.child_by_field_name("object")
+        prop_node = func_node.child_by_field_name("property")
+        obj_name = _node_text(obj_node, source_bytes) if obj_node else ""
+        method_name = _node_text(prop_node, source_bytes) if prop_node else ""
+        return obj_name, method_name, args
+    return "", _node_text(func_node, source_bytes), args
+
+
+def _collect_js_ts_envelope(
+    node: tree_sitter.Node, source_bytes: bytes, envelope: _EnvelopeAccumulator
+) -> None:
+    if node.type == "string":
+        lower = _node_text(node, source_bytes).strip("\"'`").lower()
+        if lower in _STRING_STRONG_SYMMETRIC or lower == "aes-gcm":
+            envelope.add_strong(_STRING_STRONG_SYMMETRIC.get(lower, "AESGCM"))
+        if lower in _STRING_WEAK_SYMMETRIC:
+            envelope.add_weak(_STRING_WEAK_SYMMETRIC[lower])
+        if lower == "rsa-oaep":
+            envelope.has_asymmetric_encryption = True
+        return
+    parts = _js_call_parts(node, source_bytes)
+    if parts is None:
+        return
+    _, method_name, _ = parts
+    if method_name in {"publicEncrypt", "privateDecrypt"}:
+        envelope.has_asymmetric_encryption = True
+
+
+def _match_js_ts_node(node: tree_sitter.Node, source_bytes: bytes) -> tuple[str, str] | None:
+    if node.type == "import_statement":
+        src_node = node.child_by_field_name("source")
+        if src_node is not None:
+            mod = _node_text(src_node, source_bytes).strip("\"'")
+            if mod in _JS_CLASSICAL_IMPORTS:
+                return _JS_CLASSICAL_IMPORTS[mod], mod
+        return None
+
+    parts = _js_call_parts(node, source_bytes)
+    if parts is None:
+        return None
+    obj_name, method_name, args = parts
+
+    if method_name == "require" and args and args[0].type == "string":
+        mod = _node_text(args[0], source_bytes).strip("\"'")
+        if mod in _JS_CLASSICAL_IMPORTS:
+            return _JS_CLASSICAL_IMPORTS[mod], mod
+        return None
+
+    if method_name in {"publicEncrypt", "privateDecrypt"}:
+        return "RSA", f"{obj_name}.{method_name}".strip(".")
+    if method_name == "createDiffieHellman":
+        return "DH", f"{obj_name}.{method_name}".strip(".")
+    if method_name == "createECDH":
+        return "ECDH", f"{obj_name}.{method_name}".strip(".")
+
+    if method_name in _JS_DISPATCH_CALLS and args:
+        is_crypto_call = obj_name.endswith("crypto") or obj_name.endswith("subtle") or obj_name == "crypto"
+        if not is_crypto_call:
+            return None
+        first_arg = args[0]
+        if first_arg.type == "string":
+            raw = _node_text(first_arg, source_bytes)
+            lower = raw.strip("\"'").lower()
+            if lower in _STRING_STRONG_SYMMETRIC or lower in _STRING_WEAK_SYMMETRIC:
+                return None
+            alg = _classify_crypto_string(raw)
+            return (alg, f"{method_name}({raw})") if alg else None
+        if first_arg.type == "object":
+            for child in first_arg.named_children:
+                if child.type == "pair":
+                    key_node = child.child_by_field_name("key")
+                    val_node = child.child_by_field_name("value")
+                    if key_node and val_node and _node_text(key_node, source_bytes).strip("\"'") == "name":
+                        if val_node.type == "string":
+                            raw = _node_text(val_node, source_bytes)
+                            alg = _classify_crypto_string(raw)
+                            return (alg, f"{method_name}({raw})") if alg else None
+                        return "UNRESOLVED_CRYPTO", f"{obj_name}.{method_name}"
+            return None
+        return "UNRESOLVED_CRYPTO", f"{obj_name}.{method_name}({_node_text(first_arg, source_bytes)})"
+    return None
+
+
+def _collect_java_envelope(
+    node: tree_sitter.Node, source_bytes: bytes, envelope: _EnvelopeAccumulator
+) -> None:
+    if node.type != "method_invocation":
+        return
+    obj_node = node.child_by_field_name("object")
+    name_node = node.child_by_field_name("name")
+    args_node = node.child_by_field_name("arguments")
+    if obj_node is None or name_node is None or args_node is None:
+        return
+    if _node_text(obj_node, source_bytes).split(".")[-1] != "Cipher":
+        return
+    if _node_text(name_node, source_bytes) != "getInstance":
+        return
+    args = [c for c in args_node.named_children if c.type not in _TS_COMMENT_TYPES]
+    if not args or args[0].type != "string_literal":
+        return
+    lower = _node_text(args[0], source_bytes).strip('"').lower()
+    if "aes/gcm" in lower:
+        envelope.add_strong("AESGCM")
+    elif "chacha20" in lower:
+        envelope.add_strong("ChaCha20Poly1305")
+    elif any(weak in lower for weak in ("desede", "3des")):
+        envelope.add_weak("3DES")
+    elif lower.startswith("des/") or lower == "des":
+        envelope.add_weak("DES")
+    elif "rc4" in lower or "arcfour" in lower:
+        envelope.add_weak("RC4")
+    elif "rsa" in lower:
+        envelope.has_asymmetric_encryption = True
+
+
+def _match_java_node(node: tree_sitter.Node, source_bytes: bytes) -> tuple[str, str] | None:
+    if node.type == "import_declaration":
+        text = _node_text(node, source_bytes)
+        pqc_marker = _classify_pqc_marker(text)
+        if pqc_marker is not None and "hashmldsa" not in text.lower():
+            return pqc_marker, text.strip()
+        return None
+
+    if node.type == "object_creation_expression":
+        type_node = node.child_by_field_name("type")
+        if type_node is not None:
+            cls_name = _node_text(type_node, source_bytes).split(".")[-1]
+            if cls_name in _JAVA_BC_CLASS_MAP:
+                return _JAVA_BC_CLASS_MAP[cls_name], cls_name
+        return None
+
+    if node.type == "method_invocation":
+        obj_node = node.child_by_field_name("object")
+        name_node = node.child_by_field_name("name")
+        args_node = node.child_by_field_name("arguments")
+        if obj_node is None or name_node is None or args_node is None:
+            return None
+        receiver = _node_text(obj_node, source_bytes).split(".")[-1]
+        method = _node_text(name_node, source_bytes)
+        if receiver not in _JAVA_DISPATCH_RECEIVERS or method != "getInstance":
+            return None
+        args = [c for c in args_node.named_children if c.type not in _TS_COMMENT_TYPES]
+        if not args:
+            return None
+        first_arg = args[0]
+        if first_arg.type != "string_literal":
+            return "UNRESOLVED_CRYPTO", f"{receiver}.getInstance({_node_text(first_arg, source_bytes)})"
+        raw = _node_text(first_arg, source_bytes)
+        lower = raw.strip('"').lower()
+        if any(safe in lower for safe in ("aes/", "chacha20")):
+            return None
+        alg = _classify_crypto_string(raw)
+        if alg is not None:
+            return alg, f"{receiver}.getInstance({raw})"
+    return None
+
+
 def _scan_tree_sitter_with_context(
     file_path: str, source_bytes: bytes, language: Language
 ) -> tuple[list[CryptoFinding], EnvelopeContext]:
-    parser = _TS_PARSERS[language]
+    parser = _TSX_PARSER if file_path.lower().endswith(".tsx") else _TS_PARSERS[language]
     tree = parser.parse(source_bytes)
     vuln_imports = _collect_rust_vuln_imports(tree.root_node, source_bytes) if language == Language.RUST else set()
     findings: list[CryptoFinding] = []
@@ -851,6 +1216,15 @@ def _scan_tree_sitter_with_context(
         if language == Language.RUST:
             _collect_rust_envelope(node, source_bytes, vuln_imports, envelope)
             match = _match_rust_node(node, source_bytes, vuln_imports)
+        elif language == Language.GO:
+            _collect_go_envelope(node, source_bytes, envelope)
+            match = _match_go_node(node, source_bytes)
+        elif language in {Language.JAVASCRIPT, Language.TYPESCRIPT}:
+            _collect_js_ts_envelope(node, source_bytes, envelope)
+            match = _match_js_ts_node(node, source_bytes)
+        elif language == Language.JAVA:
+            _collect_java_envelope(node, source_bytes, envelope)
+            match = _match_java_node(node, source_bytes)
         else:
             _collect_c_cpp_envelope(node, source_bytes, envelope)
             match = _match_c_cpp_node(node, source_bytes)
