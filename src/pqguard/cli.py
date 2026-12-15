@@ -21,6 +21,7 @@ from pqguard.prober import (
     parse_nmap_xml,
     parse_target,
     parse_targets_file,
+    probe_mtc,
     probe_pcap,
     probe_ssh,
     probe_starttls,
@@ -142,6 +143,11 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"],
         default="ML-DSA-44",
         help="Target PQC signature algorithm for TLS cert-chain bloat estimation (default: ML-DSA-44).",
+    )
+    probe_parser.add_argument(
+        "--check-mtc",
+        action="store_true",
+        help="Send TLS trust_anchors (0xCA34) extension to probe Merkle Tree Certificate (PLANTS) readiness.",
     )
     probe_parser.add_argument(
         "-o",
@@ -374,13 +380,14 @@ def main(argv: list[str] | None = None) -> int:
                     print("Error: target, --targets-file, --pcap, or --nmap is required.", file=sys.stderr)
                     return 1
 
+                tls_fn = probe_mtc if args.check_mtc else probe_tls
                 probe_results = probe_targets(
                     probe_list,
                     timeout=args.timeout,
                     cert_sig_alg=args.cert_sig_alg,
                     starttls_mode=args.starttls_mode,
                     max_workers=args.workers,
-                    tls_probe_fn=probe_tls,
+                    tls_probe_fn=tls_fn,
                     ssh_probe_fn=probe_ssh,
                     starttls_probe_fn=probe_starttls,
                 )
