@@ -1,7 +1,18 @@
+from pathlib import Path
+import re
 from typing import Any
 
 from pqguard import __version__
-from pqguard.models import ProbeStatus, SARIFReport, TLSProbeResult
+from pqguard.cbom import compute_quantum_risk_score
+from pqguard.models import (
+    CryptoFinding,
+    ExposureLevel,
+    ProbeStatus,
+    QuantumRisk,
+    SARIFReport,
+    TLSProbeResult,
+)
+from pqguard.rules import ALGORITHM_RULES
 
 SARIF_SCHEMA_URL = "https://json.schemastore.org/sarif-2.1.0.json"
 
@@ -183,6 +194,138 @@ def _classify_result(result: TLSProbeResult) -> tuple[str, str, str, str]:
     )
 
 
+_RISK_TO_SARIF: dict[QuantumRisk, tuple[str, str]] = {
+    QuantumRisk.CRITICAL: ("error", "9.0"),
+    QuantumRisk.HIGH: ("error", "7.5"),
+    QuantumRisk.MEDIUM: ("warning", "5.0"),
+    QuantumRisk.LOW: ("note", "3.0"),
+}
+
+
+def _build_sarif_document(
+    rules: list[dict[str, Any]],
+    sarif_results: list[dict[str, Any]],
+    *,
+    run_properties: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    run: dict[str, Any] = {
+        "tool": {
+            "driver": {
+                "name": "PQGuard",
+                "version": __version__,
+                "informationUri": "https://github.com/rk-g1t/pqguard",
+                "rules": rules,
+            }
+        },
+        "results": sarif_results,
+    }
+    if run_properties:
+        run["properties"] = run_properties
+    return {
+        "$schema": SARIF_SCHEMA_URL,
+        "version": "2.1.0",
+        "runs": [run],
+    }
+
+
+def _scan_rule_id(algorithm: str) -> str:
+    slug = re.sub(r"[^A-Z0-9]+", "-", algorithm.upper()).strip("-") or "UNKNOWN"
+    return f"PQG-SCAN-{slug}"
+
+
+def _to_sarif_uri(file_path: str, target_root: Path) -> str:
+    base = target_root if target_root.is_dir() else target_root.parent
+    candidate = Path(file_path)
+    try:
+        return candidate.resolve().relative_to(base.resolve()).as_posix()
+    except ValueError:
+        return candidate.as_posix().lstrip("./")
+
+
+def build_scan_sarif_report(
+    target: str,
+    findings: list[CryptoFinding],
+    *,
+    exposure: ExposureLevel | str = ExposureLevel.PUBLIC,
+    data_lifetime_years: int | float = 10,
+) -> dict[str, Any]:
+    resolved_exposure = (
+        exposure if isinstance(exposure, ExposureLevel) else ExposureLevel(exposure)
+    )
+    risk_score = compute_quantum_risk_score(
+        findings,
+        exposure=resolved_exposure,
+        data_lifetime_years=data_lifetime_years,
+    )
+    target_root = Path(target)
+    rules_by_id: dict[str, dict[str, Any]] = {}
+    sarif_results: list[dict[str, Any]] = []
+
+    for finding in findings:
+        rule_id = _scan_rule_id(finding.algorithm)
+        level, sec_severity = _RISK_TO_SARIF[finding.quantum_risk]
+        if rule_id not in rules_by_id:
+            alg_rule = ALGORITHM_RULES.get(finding.algorithm)
+            help_text = alg_rule.recommendation if alg_rule else finding.recommendation
+            rules_by_id[rule_id] = {
+                "id": rule_id,
+                "name": f"QuantumVulnerable{re.sub(r'[^A-Za-z0-9]+', '', finding.algorithm)}",
+                "shortDescription": {
+                    "text": f"Quantum-vulnerable or unverified {finding.algorithm} ({finding.primitive_type.value}) usage."
+                },
+                "fullDescription": {"text": help_text},
+                "help": {"text": help_text},
+                "defaultConfiguration": {"level": level},
+                "properties": {
+                    "tags": ["security", "cryptography", "post-quantum", finding.language.value],
+                    "security-severity": sec_severity,
+                },
+            }
+
+        sarif_results.append(
+            {
+                "ruleId": rule_id,
+                "level": level,
+                "kind": "fail",
+                "message": {
+                    "text": (
+                        f"{finding.algorithm} ({finding.primitive_type.value}, "
+                        f"risk={finding.quantum_risk.value}) in {finding.symbol}: "
+                        f"{finding.recommendation}"
+                    )
+                },
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": _to_sarif_uri(finding.file_path, target_root)},
+                            "region": {"startLine": max(1, finding.line_number)},
+                        }
+                    }
+                ],
+                "properties": {
+                    "algorithm": finding.algorithm,
+                    "primitive_type": finding.primitive_type.value,
+                    "quantum_risk": finding.quantum_risk.value,
+                    "language": finding.language.value,
+                    "symbol": finding.symbol,
+                    "recommendation": finding.recommendation,
+                },
+            }
+        )
+
+    return _build_sarif_document(
+        list(rules_by_id.values()),
+        sarif_results,
+        run_properties={
+            "target_path": target,
+            "quantum_risk_score": risk_score,
+            "finding_count": len(findings),
+            "exposure": resolved_exposure.value,
+            "data_lifetime_years": data_lifetime_years,
+        },
+    )
+
+
 def build_sarif_report(target: str, results: list[TLSProbeResult]) -> SARIFReport:
     sarif_results: list[dict[str, Any]] = []
     for result in results:
@@ -252,23 +395,7 @@ def build_sarif_report(target: str, results: list[TLSProbeResult]) -> SARIFRepor
                 }
             )
 
-    sarif_json: dict[str, Any] = {
-        "$schema": SARIF_SCHEMA_URL,
-        "version": "2.1.0",
-        "runs": [
-            {
-                "tool": {
-                    "driver": {
-                        "name": "PQGuard",
-                        "version": __version__,
-                        "informationUri": "https://github.com/rk-g1t/pqguard",
-                        "rules": _RULES,
-                    }
-                },
-                "results": sarif_results,
-            }
-        ],
-    }
+    sarif_json = _build_sarif_document(_RULES, sarif_results)
 
     return SARIFReport(
         target=target,
