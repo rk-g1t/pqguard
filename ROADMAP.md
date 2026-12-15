@@ -1,6 +1,6 @@
 # PQGuard Security and Migration Roadmap
 
-Baseline: `v0.4.0` (`pqguard` CLI, 8-language AST and tree-sitter CBOM scanner, HNDL risk engine, CycloneDX 1.6 and 1.7 CBOM, fail-closed OPA/Rego policy export, active TLS/SSH/STARTTLS and passive PCAP/Nmap probing with >10 KB cert-chain checks, envelope-aware auto-migrator, and local dashboard).
+Baseline: `v0.5.0` (`pqguard` CLI, 8-language AST and tree-sitter CBOM scanner, HNDL risk engine, CycloneDX 1.6 and 1.7 CBOM, fail-closed OPA/Rego policy export, active TLS/SSH/STARTTLS and passive PCAP/Nmap probing with >10 KB cert-chain checks, crypto-agile auto-migrator with reversible `--verify` loop, and local dashboard REST API).
 
 Mission: Help engineering teams discover quantum-vulnerable cryptography across code, configs, and live network endpoints, then migrate to NIST post-quantum standards (FIPS 203 ML-KEM, FIPS 204 ML-DSA, FIPS 205 SLH-DSA) without breaking production middleboxes, exceeding wire budgets, or introducing silent classical fallbacks.
 
@@ -12,7 +12,7 @@ See [docs/architecture.md](docs/architecture.md) for module interactions and fil
 flowchart LR
     v02["v0.2.0 (Shipped)<br/>Envelope Classification"] --> v03["v0.3.0 (Shipped)<br/>Precision, CI Gate, MTU/HRR, SSH/STARTTLS"]
     v03 --> v04["v0.4.0 (Shipped)<br/>HNDL Risk, >10KB Cert Bloat, Go/JS/TS/Java, PCAP/Nmap, CDX 1.7, Rego"]
-    v04 --> v05["v0.5.0 (Next)<br/>Crypto-Agile Wrappers, Post-Apply Test Loop, Dashboard API"]
+    v04 --> v05["v0.5.0 (Shipped)<br/>Crypto-Agile Wrappers, Post-Apply Test Loop, Dashboard API"]
     v05 --> v10["v1.0.0 (Target)<br/>Fleet Orchestration, KMS/HSM Drift, MTC Probing"]
 ```
 
@@ -71,7 +71,7 @@ Goal: Prioritize what threatens long-lived data first, catch >10 KB certificate/
   - Added passive `.pcap`/`.pcapng` handshake inspection (`--pcap`) and `--nmap` XML target import.
   - Added CycloneDX 1.7 CBOM output (`--cdx-version 1.7`) alongside 1.6 and fail-closed OPA/Rego policy export (`--format rego`).
 
-### v0.5.0 (Next): Crypto-Agile Scaffolding, Verified Migration & Fleet Telemetry
+### v0.5.0 (Shipped): Crypto-Agile Scaffolding, Verified Migration & Fleet Telemetry
 Goal: Prevent teams from hardcoding a second generation of algorithms and verify every generated patch safely.
 
 ```mermaid
@@ -83,15 +83,15 @@ flowchart TD
     verify --> api["Dashboard REST API: /api/history, owner tags, burndown metrics"]
 ```
 
-- **Crypto-Agile Abstraction Mode (`migrator.py`)**:
-  - Abstain (`UNKNOWN` / manual-review state) on ambiguous call sites instead of guessing between KEM and signature replacements.
-  - Offer a crypto-agile provider/wrapper migration mode targeting OpenSSL 3.5+ native PQC first and `liboqs`/`oqs-provider` second, with explicit ABI and thread-safety warnings (`liboqs` version pinning, avoiding OpenSSL 3.5 `oqs-provider` `*no_cache` traps).
+- **Crypto-Agile Abstraction Mode (`migrator.py`, `cli.py`)**:
+  - Added `--mode crypto-agile` abstaining (`UNKNOWN` / manual review) on ambiguous `ECC`, `RSA`, and `UNRESOLVED_CRYPTO` call sites.
+  - Emits wrappers targeting OpenSSL 3.5+ native PQC first and `liboqs`/`oqs-provider` second, with explicit `liboqs` version-pinning and `*no_cache` warnings.
 - **Automated Post-Migration Verification Loop (`migrator.py`, `cli.py`)**:
-  - Run automated re-scan, syntax/build checks, and project test suites after `--apply` (in a reversible check flow), plus payload-size and secret-redaction checks (never logging private key material).
-- **Dashboard API & Ownership Tracking (`dashboard.py`)**:
-  - Add JSON REST API endpoints for scan/probe history, service/owner tagging, and migration burndown trends over time.
+  - Added reversible `--apply --verify` flow running PEM key redaction, AST/tree-sitter syntax checks, re-scan, optional `--test-cmd` execution, and automatic rollback on failure.
+- **Dashboard API & Ownership Tracking (`dashboard.py`, `cli.py`)**:
+  - Added JSON REST API endpoints (`/api/history`, `/api/burndown`, `/api/owners`, `/api/scans`), JSON snapshot persistence (`--history-file`), and `--service`/`--owner` tags.
 
-### v1.0.0 (Target): Continuous PQC Governance & Production Readiness
+### v1.0.0 (Next): Continuous PQC Governance & Production Readiness
 Goal: Support enterprise-wide continuous verification ahead of 2027 confidentiality and 2029 authentication regulatory milestones.
 
 ```mermaid
