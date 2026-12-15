@@ -235,6 +235,24 @@ def _probe_tls13_group(
     return _probe_tls13_group_details(host, port, timeout)
 
 
+def _extract_cert_chain_metrics(tls_sock: ssl.SSLSocket) -> tuple[int | None, int | None]:
+    chain_getter = getattr(tls_sock, "get_verified_chain", None)
+    if callable(chain_getter):
+        raw_chain = chain_getter()
+        if isinstance(raw_chain, (list, tuple)):
+            der_certs = [c for c in raw_chain if isinstance(c, (bytes, bytearray)) and len(c) > 0]
+            if der_certs:
+                return len(der_certs), sum(len(c) for c in der_certs)
+
+    peercert_getter = getattr(tls_sock, "getpeercert", None)
+    if callable(peercert_getter):
+        leaf_der = peercert_getter(binary_form=True)
+        if isinstance(leaf_der, (bytes, bytearray)) and len(leaf_der) > 0:
+            return 1, len(leaf_der)
+
+    return None, None
+
+
 def _extract_tls_socket_info(tls_sock: ssl.SSLSocket) -> tuple[str, str, str | None]:
     tls_version = tls_sock.version() or "unknown"
     cipher_info = tls_sock.cipher()
@@ -244,12 +262,16 @@ def _extract_tls_socket_info(tls_sock: ssl.SSLSocket) -> tuple[str, str, str | N
     return tls_version, cipher_suite, native_group
 
 
-def _ssl_handshake(host: str, port: int, timeout: float) -> tuple[str, str, str | None]:
+def _ssl_handshake(
+    host: str, port: int, timeout: float
+) -> tuple[str, str, str | None, int | None, int | None]:
     context = ssl.create_default_context()
     with socket.create_connection((host, port), timeout=timeout) as raw_sock:
         raw_sock.settimeout(timeout)
         with context.wrap_socket(raw_sock, server_hostname=host) as tls_sock:
-            return _extract_tls_socket_info(tls_sock)
+            tls_version, cipher_suite, native_group = _extract_tls_socket_info(tls_sock)
+            chain_certs, classical_cert_bytes = _extract_cert_chain_metrics(tls_sock)
+            return tls_version, cipher_suite, native_group, chain_certs, classical_cert_bytes
 
 
 def _infer_classical_group(cipher_suite: str) -> str:
@@ -326,14 +348,15 @@ def _finalize_tls_result(
     client_hello_bytes: int,
     is_hrr: bool,
     cert_sig_alg: str = "ML-DSA-44",
-    chain_certs: int = 3,
+    chain_certs: int | None = None,
     classical_cert_bytes: int | None = None,
 ) -> TLSProbeResult:
     is_tls13 = tls_version == "TLSv1.3"
     pqc_hybrid_supported = is_tls13 and is_pqc_hybrid_group(negotiated_group)
     classical_fallback_detected = not pqc_hybrid_supported
+    resolved_chain_certs = chain_certs if chain_certs is not None else 3
     cert_budget = estimate_cert_chain_budget(
-        chain_certs=chain_certs,
+        chain_certs=resolved_chain_certs,
         pqc_algorithm=cert_sig_alg,
         classical_bytes=classical_cert_bytes,
     )
@@ -382,9 +405,15 @@ def probe_tls(
 ) -> TLSProbeResult:
     client_hello_bytes = len(build_tls13_client_hello(host))
     try:
-        tls_version, cipher_suite, negotiated_group = _ssl_handshake(host, port, timeout)
+        raw_hs = _ssl_handshake(host, port, timeout)
     except (OSError, ssl.SSLError, TimeoutError) as exc:
         return _build_inconclusive_result(host, port, "tls", client_hello_bytes, exc)
+
+    if len(raw_hs) == 5:
+        tls_version, cipher_suite, negotiated_group, chain_certs, classical_cert_bytes = raw_hs
+    else:
+        tls_version, cipher_suite, negotiated_group = raw_hs
+        chain_certs, classical_cert_bytes = None, None
 
     is_hrr = False
     if tls_version == "TLSv1.3" and not negotiated_group:
@@ -416,6 +445,8 @@ def probe_tls(
         client_hello_bytes=client_hello_bytes,
         is_hrr=is_hrr,
         cert_sig_alg=cert_sig_alg,
+        chain_certs=chain_certs,
+        classical_cert_bytes=classical_cert_bytes,
     )
 
 
@@ -437,6 +468,33 @@ def _parse_ssh_kexinit(payload: bytes) -> list[str]:
     name_len = struct.unpack("!I", payload[17:21])[0]
     raw_names = payload[21 : 21 + name_len].decode("ascii", errors="replace")
     return [name.strip() for name in raw_names.split(",") if name.strip()]
+
+
+def _build_ssh_probe_result(
+    host: str, port: int, banner: str, kex_algs: list[str]
+) -> TLSProbeResult:
+    pqc_kex = tuple(alg for alg in kex_algs if alg.lower().startswith(_SSH_PQC_KEX_PREFIXES))
+    pqc_supported = bool(pqc_kex)
+    preferred = pqc_kex[0] if pqc_supported else kex_algs[0]
+    status = (
+        ProbeStatus.NEGOTIATED
+        if kex_algs[0].lower().startswith(_SSH_PQC_KEX_PREFIXES)
+        else (ProbeStatus.SUPPORTED if pqc_supported else ProbeStatus.CLASSICAL_FALLBACK)
+    )
+
+    return TLSProbeResult(
+        host=host,
+        port=port,
+        tls_version=banner,
+        negotiated_group=preferred,
+        cipher_suite="ssh-kex",
+        pqc_hybrid_supported=pqc_supported,
+        classical_fallback_detected=not pqc_supported,
+        severity=ProbeSeverity.NONE if pqc_supported else ProbeSeverity.HIGH,
+        protocol="ssh",
+        status=status,
+        supported_groups=pqc_kex,
+    )
 
 
 def probe_ssh(host: str, port: int = 22, timeout: float = 5.0) -> TLSProbeResult:
@@ -462,26 +520,7 @@ def probe_ssh(host: str, port: int = 22, timeout: float = 5.0) -> TLSProbeResult
     if not kex_algs:
         return _build_inconclusive_result(host, port, "ssh", 0, ValueError("No SSH KEX algorithms advertised"))
 
-    pqc_kex = tuple(alg for alg in kex_algs if alg.lower().startswith(_SSH_PQC_KEX_PREFIXES))
-    pqc_supported = bool(pqc_kex)
-    preferred = pqc_kex[0] if pqc_supported else kex_algs[0]
-    status = ProbeStatus.NEGOTIATED if kex_algs[0].lower().startswith(_SSH_PQC_KEX_PREFIXES) else (
-        ProbeStatus.SUPPORTED if pqc_supported else ProbeStatus.CLASSICAL_FALLBACK
-    )
-
-    return TLSProbeResult(
-        host=host,
-        port=port,
-        tls_version=banner,
-        negotiated_group=preferred,
-        cipher_suite="ssh-kex",
-        pqc_hybrid_supported=pqc_supported,
-        classical_fallback_detected=not pqc_supported,
-        severity=ProbeSeverity.NONE if pqc_supported else ProbeSeverity.HIGH,
-        protocol="ssh",
-        status=status,
-        supported_groups=pqc_kex,
-    )
+    return _build_ssh_probe_result(host, port, banner, kex_algs)
 
 
 def _recv_text_chunk(sock: socket.socket) -> str:
@@ -527,6 +566,7 @@ def probe_starttls(
 
             with context.wrap_socket(raw_sock, server_hostname=host) as tls_sock:
                 tls_version, cipher_suite, negotiated_group = _extract_tls_socket_info(tls_sock)
+                chain_certs, classical_cert_bytes = _extract_cert_chain_metrics(tls_sock)
     except (OSError, ssl.SSLError, TimeoutError, ValueError) as exc:
         return _build_inconclusive_result(host, port, "starttls", client_hello_bytes, exc)
 
@@ -543,6 +583,8 @@ def probe_starttls(
         client_hello_bytes=client_hello_bytes,
         is_hrr=False,
         cert_sig_alg=cert_sig_alg,
+        chain_certs=chain_certs,
+        classical_cert_bytes=classical_cert_bytes,
     )
 
 
@@ -656,6 +698,51 @@ def _iter_tls_records(payload: bytes) -> list[bytes]:
     return records
 
 
+def _parse_ssh_stream(stream: bytes) -> tuple[str | None, list[str]]:
+    banner: str | None = None
+    pos = 0
+    if stream.startswith(b"SSH-"):
+        newline = stream.find(b"\n")
+        if newline == -1:
+            return stream.decode("ascii", errors="replace").strip(), []
+        banner = stream[:newline].decode("ascii", errors="replace").strip()
+        pos = newline + 1
+
+    while pos + 5 <= len(stream):
+        packet_len, padding_len = struct.unpack("!IB", stream[pos : pos + 5])
+        if packet_len < 2 or packet_len > 65536 or pos + 4 + packet_len > len(stream):
+            break
+        if padding_len >= packet_len - 1:
+            break
+        payload = stream[pos + 5 : pos + 4 + packet_len - padding_len]
+        if payload and payload[0] == 20:
+            kex_algs = _parse_ssh_kexinit(payload)
+            if kex_algs:
+                return banner, kex_algs
+        pos += 4 + packet_len
+    return banner, []
+
+
+def _is_ssh_server_flow(
+    flow: tuple[str, int, str, int], parsed_flows: dict[tuple[str, int, str, int], tuple[str | None, list[str]]]
+) -> bool:
+    src_ip, src_port, dst_ip, dst_port = flow
+    reverse = (dst_ip, dst_port, src_ip, src_port)
+    if reverse in parsed_flows:
+        if src_port == 22 and dst_port != 22:
+            return True
+        if dst_port == 22 and src_port != 22:
+            return False
+        if src_port in {22, 2222} and dst_port not in {22, 2222}:
+            return True
+        if dst_port in {22, 2222} and src_port not in {22, 2222}:
+            return False
+        return src_port < dst_port
+    if dst_port == 22 and src_port != 22:
+        return False
+    return True
+
+
 def probe_pcap(
     pcap_path: str | Path, *, cert_sig_alg: str = "ML-DSA-44"
 ) -> list[TLSProbeResult]:
@@ -665,6 +752,7 @@ def probe_pcap(
 
     frames = _iter_pcap_frames(path.read_bytes())
     client_hello_sizes: dict[tuple[str, int, str, int], int] = {}
+    tcp_streams: dict[tuple[str, int, str, int], bytearray] = {}
     results: list[TLSProbeResult] = []
     seen_endpoints: set[tuple[str, int, str, bool]] = set()
 
@@ -673,6 +761,9 @@ def probe_pcap(
         if parsed is None:
             continue
         src_ip, src_port, dst_ip, dst_port, payload = parsed
+        if payload:
+            flow_key = (src_ip, src_port, dst_ip, dst_port)
+            tcp_streams.setdefault(flow_key, bytearray()).extend(payload)
         for record in _iter_tls_records(payload):
             if len(record) < 6:
                 continue
@@ -704,6 +795,30 @@ def probe_pcap(
                         cert_sig_alg=cert_sig_alg,
                     )
                 )
+
+    ssh_parsed: dict[tuple[str, int, str, int], tuple[str | None, list[str]]] = {}
+    for flow, stream in tcp_streams.items():
+        banner, kex_algs = _parse_ssh_stream(bytes(stream))
+        if kex_algs:
+            ssh_parsed[flow] = (banner, kex_algs)
+
+    seen_ssh: set[tuple[str, int, tuple[str, ...]]] = set()
+    for flow, (banner, kex_algs) in ssh_parsed.items():
+        if not _is_ssh_server_flow(flow, ssh_parsed):
+            continue
+        src_ip, src_port, _, _ = flow
+        dedup_ssh = (src_ip, src_port, tuple(kex_algs))
+        if dedup_ssh in seen_ssh:
+            continue
+        seen_ssh.add(dedup_ssh)
+        results.append(
+            _build_ssh_probe_result(
+                src_ip,
+                src_port,
+                banner or "SSH-2.0",
+                kex_algs,
+            )
+        )
     return results
 
 

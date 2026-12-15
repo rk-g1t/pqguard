@@ -24,7 +24,7 @@ from pqguard.prober import (
     probe_starttls,
     probe_tls,
 )
-from pqguard.sarif import build_sarif_report
+from pqguard.sarif import build_sarif_report, build_scan_sarif_report
 from pqguard.scanner import scan_path
 
 
@@ -39,7 +39,7 @@ def _build_parser() -> argparse.ArgumentParser:
     scan_parser.add_argument("path", help="Target file or directory path to scan.")
     scan_parser.add_argument(
         "--format",
-        choices=["cbom", "rego"],
+        choices=["cbom", "rego", "sarif"],
         default="cbom",
         help="Output format (default: cbom).",
     )
@@ -285,18 +285,26 @@ def main(argv: list[str] | None = None) -> int:
                 use_ignore=not args.no_ignore,
                 baseline_file=args.baseline,
             )
-            report = build_cbom_report(
-                target.as_posix(),
-                findings,
-                exposure=args.exposure,
-                data_lifetime_years=args.data_lifetime_years,
-                schema_version=args.cdx_version,
-            )
+            if args.format == "sarif":
+                payload = build_scan_sarif_report(
+                    target.as_posix(),
+                    findings,
+                    exposure=args.exposure,
+                    data_lifetime_years=args.data_lifetime_years,
+                )
+            else:
+                payload = build_cbom_report(
+                    target.as_posix(),
+                    findings,
+                    exposure=args.exposure,
+                    data_lifetime_years=args.data_lifetime_years,
+                    schema_version=args.cdx_version,
+                ).bom_json
         except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
 
-        _write_output(json.dumps(report.bom_json, indent=2), args.output)
+        _write_output(json.dumps(payload, indent=2), args.output)
         if meets_fail_threshold(findings, args.fail_on):
             return 2
         return 0
