@@ -10,6 +10,7 @@ from pqguard.dashboard import (
     write_html_report,
 )
 from pqguard.migrator import build_migration, plan_to_dict
+from pqguard.models import ExposureLevel
 from pqguard.policy import format_rule_explanation, meets_fail_threshold
 from pqguard.prober import parse_target, probe_ssh, probe_starttls, probe_tls
 from pqguard.sarif import build_sarif_report
@@ -53,6 +54,18 @@ def _build_parser() -> argparse.ArgumentParser:
         "--fail-on",
         choices=["critical", "high", "medium", "low", "any"],
         help="Exit with code 2 if any finding meets or exceeds the given risk threshold.",
+    )
+    scan_parser.add_argument(
+        "--exposure",
+        choices=[level.value for level in ExposureLevel],
+        default=ExposureLevel.PUBLIC.value,
+        help="Deployment exposure for HNDL risk scoring (default: public).",
+    )
+    scan_parser.add_argument(
+        "--data-lifetime-years",
+        type=int,
+        default=10,
+        help="Required confidentiality lifetime in years for HNDL scoring (default: 10).",
     )
 
     probe_parser = subparsers.add_parser("probe", help="Probe a live TLS, SSH, or STARTTLS endpoint for PQC support.")
@@ -196,11 +209,16 @@ def main(argv: list[str] | None = None) -> int:
                 use_ignore=not args.no_ignore,
                 baseline_file=args.baseline,
             )
+            report = build_cbom_report(
+                target.as_posix(),
+                findings,
+                exposure=args.exposure,
+                data_lifetime_years=args.data_lifetime_years,
+            )
         except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
 
-        report = build_cbom_report(target.as_posix(), findings)
         _write_output(json.dumps(report.bom_json, indent=2), args.output)
         if meets_fail_threshold(findings, args.fail_on):
             return 2
