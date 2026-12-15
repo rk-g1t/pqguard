@@ -202,6 +202,6 @@ def test_cli_explain_and_version_sync(capsys):
     assert "X25519MLKEM768" in out_tls
 
     assert main(["explain", "UNKNOWN-RULE-999"]) == 1
-    assert pqguard.__version__ == "0.3.0"
+    assert pqguard.__version__ == "0.4.0"
     pyproject_text = (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "0.3.0"' in pyproject_text
+    assert 'version = "0.4.0"' in pyproject_text
