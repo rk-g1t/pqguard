@@ -153,6 +153,18 @@ class MigrationClassification(str, Enum):
     ASYMMETRIC_KEY_EXCHANGE = "ASYMMETRIC_KEY_EXCHANGE"
     SIGNATURE_MIGRATION = "SIGNATURE_MIGRATION"
     HASH_MIGRATION = "HASH_MIGRATION"
+    UNKNOWN = "UNKNOWN"
+
+
+@dataclass(frozen=True)
+class VerificationResult:
+    passed: bool
+    syntax_ok: bool
+    rescan_remaining: int
+    secrets_redacted: bool
+    test_exit_code: int | None = None
+    rolled_back: bool = False
+    errors: tuple[str, ...] = ()
 
 
 @dataclass
@@ -174,6 +186,9 @@ class MigrationPlan:
     patches: list[MigrationPatch] = field(default_factory=list)
     skipped_findings: list[CryptoFinding] = field(default_factory=list)
     wire_warnings: list[str] = field(default_factory=list)
+    abstained_findings: list[CryptoFinding] = field(default_factory=list)
+    mode: str = "direct"
+    verification: VerificationResult | None = None
 
 
 @dataclass
