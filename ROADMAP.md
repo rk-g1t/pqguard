@@ -13,7 +13,10 @@ flowchart LR
     v02["v0.2.0 (Shipped)<br/>Envelope Classification"] --> v03["v0.3.0 (Shipped)<br/>Precision, CI Gate, MTU/HRR, SSH/STARTTLS"]
     v03 --> v04["v0.4.0 (Shipped)<br/>HNDL Risk, >10KB Cert Bloat, Go/JS/TS/Java, PCAP/Nmap, CDX 1.7, Rego"]
     v04 --> v05["v0.5.0 (Shipped)<br/>Crypto-Agile Wrappers, Post-Apply Test Loop, Dashboard API"]
-    v05 --> v10["v1.0.0 (Target)<br/>Fleet Orchestration, KMS/HSM Drift, MTC Probing"]
+    v05 --> v06["v0.6.0 (Next)<br/>X.509/OCI Scan, Scan SARIF, Live Cert Chain, PCAP SSH"]
+    v06 --> v07["v0.7.0 (Planned)<br/>Concurrent Probing, Probe Gate, LICENSE, Action, CI/Docker"]
+    v07 --> v08["v0.8.0 (Planned)<br/>Multi-Repo Fleet, PR Bot, KMS/HSM Drift, MTC Probing"]
+    v08 --> v10["v1.0.0 (Target)<br/>Cross-OS Freeze, Frozen Schemas and Governance"]
 ```
 
 ## 1. Competitor & Ecosystem Takeaways
@@ -91,8 +94,34 @@ flowchart TD
 - **Dashboard API & Ownership Tracking (`dashboard.py`, `cli.py`)**:
   - Added JSON REST API endpoints (`/api/history`, `/api/burndown`, `/api/owners`, `/api/scans`), JSON snapshot persistence (`--history-file`), and `--service`/`--owner` tags.
 
-### v1.0.0 (Next): Continuous PQC Governance & Production Readiness
-Goal: Support enterprise-wide continuous verification ahead of 2027 confidentiality and 2029 authentication regulatory milestones.
+### v0.6.0 (Next): Artifact Scanning & Competitor Parity
+Goal: Close discovery and runtime measurement gaps identified against `cbomkit-theia`, `PQCensus`, `KEMtrail`, and `pqcutils` before scaling to fleet orchestration.
+
+- **Artifact, Certificate & Container Scanning (`scanner.py`)**:
+  - Parse `.pem`, `.crt`, `.der`, and `.p12` X.509 certificates, `sshd_config`/`ssh_config`, `java.security`, and Docker/OCI image layers to inventory deployed keys, signatures, and TLS policies (closing the gap with `cbomkit-theia`).
+- **Static Scan SARIF & SSH PCAP Parity (`sarif.py`, `prober.py`, `cli.py`)**:
+  - Add `pqguard scan --format sarif` so static source findings upload directly to GitHub Code Scanning PR annotations (matching `PQCensus`).
+  - Add SSH KEX parsing inside `probe_pcap` for `.pcap`/`.pcapng` captures (matching `anvilsecure/pqcutils`).
+- **Live Certificate Chain Measurement (`prober.py`)**:
+  - Read real peer certificate chains via `tls_sock.get_verified_chain()` / `getpeercert(binary_form=True)` during `probe_tls` so `classical_cert_chain_bytes` and `estimated_pqc_cert_chain_bytes` reflect actual server chain depth.
+
+### v0.7.0 (Planned): Scale, CI/CD & Distribution Readiness
+Goal: Match production distribution, cross-platform verification, and bulk probing speed before `v1.0.0`.
+
+- **Concurrent Fleet Probing & Probe CI Gating (`prober.py`, `cli.py`)**:
+  - Probe `--nmap` and multi-host target lists concurrently and add `--fail-on` exit-code gating plus JSON/CSV/HTML exports on `pqguard probe` (matching `KEMtrail`).
+- **OSS & Release Hygiene (`LICENSE`, `action.yml`, `.github/workflows/ci.yml`, `Dockerfile`)**:
+  - Add an explicit `LICENSE` file, a reusable GitHub Action (`action.yml`, matching `cbomkit-action`), Windows/macOS CI matrix runs, automated `Dockerfile` build verification with all 8 language grammars, and PyPI release automation.
+
+### v0.8.0 (Planned): Enterprise Fleet & Governance Pre-Release
+Goal: Complete all `v1.0.0` governance modules in a staging minor release so schemas and APIs can stabilize before `v1.0.0`.
+
+- **Multi-Repo & Fleet Orchestration**: Aggregate CBOMs, SARIF probes, and burndown telemetry across multiple Git repositories, clusters, and load balancers into unified compliance dashboards and automated PR bots.
+- **KMS, HSM & Root-of-Trust Readiness**: Audit cloud KMS/HSM PQC algorithm capabilities (AWS KMS, GCP Cloud KMS, Azure Key Vault, HashiCorp Vault, PKCS#11), IaC TLS policy drift, and firmware/code-signing roots of trust.
+- **Merkle Tree Certificate (MTC) Readiness**: Probe and track emerging MTC / IETF `PLANTS` certificate mechanisms alongside hybrid TLS 1.3 deployments.
+
+### v1.0.0 (Target): Continuous PQC Governance & Production Readiness
+Goal: Declare SemVer stability with frozen CBOM/SARIF/REST schemas, cross-OS release artifacts, and full enterprise verification ahead of 2027 confidentiality and 2029 authentication regulatory milestones.
 
 ```mermaid
 flowchart LR
@@ -102,6 +131,4 @@ flowchart LR
     fleet --> prbot["Automated PR Bots and Compliance Dashboards"]
 ```
 
-- **Multi-Repo & Fleet Orchestration**: Aggregate CBOMs and network probes across repositories, clusters, and load balancers into unified organizational compliance dashboards and automated PR bots.
-- **KMS, HSM & Root-of-Trust Readiness**: Audit cloud KMS/HSM algorithm capabilities, IaC TLS policy drift, and long-lived firmware/code-signing roots of trust.
-- **Merkle Tree Certificate (MTC) Readiness**: Track and probe emerging MTC / IETF `PLANTS` certificate mechanisms alongside hybrid TLS 1.3 deployments.
+- **Production Stability & Freeze**: Lock public CLI flags, CycloneDX 1.6/1.7 and SARIF v2.1.0 outputs, Dashboard REST API routes, and published container/PyPI distributions.
