@@ -203,3 +203,5 @@ class DashboardSummary:
     cbom_report: CBOMReport | None = None
     sarif_report: SARIFReport | None = None
     migration_plan: MigrationPlan | None = None
+    service: str = "default"
+    owner: str = "unassigned"
