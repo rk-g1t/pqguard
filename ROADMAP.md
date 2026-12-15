@@ -1,6 +1,6 @@
 # PQGuard Security and Migration Roadmap
 
-Baseline: `v0.6.0` (`pqguard` CLI, 8-language AST and tree-sitter CBOM/SARIF scanner with X.509/PKCS#12, `sshd_config`/`java.security`, and Docker/OCI layer inspection, HNDL risk engine, CycloneDX 1.6 and 1.7 CBOM, fail-closed OPA/Rego policy export, active TLS/SSH/STARTTLS and passive TLS/SSH PCAP/Nmap probing with live cert-chain sizing, crypto-agile auto-migrator with reversible `--verify` loop, and local dashboard REST API).
+Baseline: `v0.7.0` (`pqguard` CLI, 8-language AST and tree-sitter CBOM/SARIF scanner with X.509/PKCS#12, `sshd_config`/`java.security`, and Docker/OCI layer inspection, HNDL risk engine, CycloneDX 1.6 and 1.7 CBOM, fail-closed OPA/Rego policy export, concurrent TLS/SSH/STARTTLS and passive TLS/SSH PCAP/Nmap probing with `--fail-on` gates and SARIF/JSON/CSV/HTML exports, crypto-agile auto-migrator with reversible `--verify` loop, local dashboard REST API, Apache-2.0 `LICENSE`, reusable `action.yml`, cross-OS + Docker CI, and PyPI release automation).
 
 Mission: Help engineering teams discover quantum-vulnerable cryptography across code, configs, and live network endpoints, then migrate to NIST post-quantum standards (FIPS 203 ML-KEM, FIPS 204 ML-DSA, FIPS 205 SLH-DSA) without breaking production middleboxes, exceeding wire budgets, or introducing silent classical fallbacks.
 
@@ -14,8 +14,8 @@ flowchart LR
     v03 --> v04["v0.4.0 (Shipped)<br/>HNDL Risk, >10KB Cert Bloat, Go/JS/TS/Java, PCAP/Nmap, CDX 1.7, Rego"]
     v04 --> v05["v0.5.0 (Shipped)<br/>Crypto-Agile Wrappers, Post-Apply Test Loop, Dashboard API"]
     v05 --> v06["v0.6.0 (Shipped)<br/>X.509/OCI Scan, Scan SARIF, Live Cert Chain, PCAP SSH"]
-    v06 --> v07["v0.7.0 (Next)<br/>Concurrent Probing, Probe Gate, LICENSE, Action, CI/Docker"]
-    v07 --> v08["v0.8.0 (Planned)<br/>Multi-Repo Fleet, PR Bot, KMS/HSM Drift, MTC Probing"]
+    v06 --> v07["v0.7.0 (Shipped)<br/>Concurrent Probing, Probe Gate, LICENSE, Action, CI/Docker"]
+    v07 --> v08["v0.8.0 (Next)<br/>Multi-Repo Fleet, PR Bot, KMS/HSM Drift, MTC Probing"]
     v08 --> v10["v1.0.0 (Target)<br/>Cross-OS Freeze, Frozen Schemas and Governance"]
 ```
 
@@ -105,7 +105,7 @@ Goal: Close discovery and runtime measurement gaps identified against `cbomkit-t
 - **Live Certificate Chain Measurement (`prober.py`)**:
   - Read real peer certificate chains via `tls_sock.get_verified_chain()` / `getpeercert(binary_form=True)` during `probe_tls` so `classical_cert_chain_bytes` and `estimated_pqc_cert_chain_bytes` reflect actual server chain depth.
 
-### v0.7.0 (Next): Scale, CI/CD & Distribution Readiness
+### v0.7.0 (Shipped): Scale, CI/CD & Distribution Readiness
 Goal: Match production distribution, cross-platform verification, and bulk probing speed before `v1.0.0`.
 
 - **Concurrent Fleet Probing & Probe CI Gating (`prober.py`, `cli.py`)**:
@@ -113,7 +113,7 @@ Goal: Match production distribution, cross-platform verification, and bulk probi
 - **OSS & Release Hygiene (`LICENSE`, `action.yml`, `.github/workflows/ci.yml`, `Dockerfile`)**:
   - Add an explicit `LICENSE` file, a reusable GitHub Action (`action.yml`, matching `cbomkit-action`), Windows/macOS CI matrix runs, automated `Dockerfile` build verification with all 8 language grammars, and PyPI release automation.
 
-### v0.8.0 (Planned): Enterprise Fleet & Governance Pre-Release
+### v0.8.0 (Next): Enterprise Fleet & Governance Pre-Release
 Goal: Complete all `v1.0.0` governance modules in a staging minor release so schemas and APIs can stabilize before `v1.0.0`.
 
 - **Multi-Repo & Fleet Orchestration**: Aggregate CBOMs, SARIF probes, and burndown telemetry across multiple Git repositories, clusters, and load balancers into unified compliance dashboards and automated PR bots.
