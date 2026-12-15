@@ -11,8 +11,19 @@ from pqguard.dashboard import (
 )
 from pqguard.migrator import build_migration, plan_to_dict
 from pqguard.models import ExposureLevel
-from pqguard.policy import format_rule_explanation, meets_fail_threshold
-from pqguard.prober import parse_target, probe_ssh, probe_starttls, probe_tls
+from pqguard.policy import (
+    format_rule_explanation,
+    generate_opa_rego_policy,
+    meets_fail_threshold,
+)
+from pqguard.prober import (
+    parse_nmap_xml,
+    parse_target,
+    probe_pcap,
+    probe_ssh,
+    probe_starttls,
+    probe_tls,
+)
 from pqguard.sarif import build_sarif_report
 from pqguard.scanner import scan_path
 
@@ -28,9 +39,15 @@ def _build_parser() -> argparse.ArgumentParser:
     scan_parser.add_argument("path", help="Target file or directory path to scan.")
     scan_parser.add_argument(
         "--format",
-        choices=["cbom"],
+        choices=["cbom", "rego"],
         default="cbom",
         help="Output format (default: cbom).",
+    )
+    scan_parser.add_argument(
+        "--cdx-version",
+        choices=["1.6", "1.7"],
+        default="1.6",
+        help="CycloneDX CBOM schema version (default: 1.6).",
     )
     scan_parser.add_argument(
         "-o",
@@ -69,7 +86,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     probe_parser = subparsers.add_parser("probe", help="Probe a live TLS, SSH, or STARTTLS endpoint for PQC support.")
-    probe_parser.add_argument("target", help="Target host or host:port (default port: 443/22/587/143).")
+    probe_parser.add_argument("target", nargs="?", help="Target host or host:port (default port: 443/22/587/143).")
+    probe_parser.add_argument(
+        "--pcap",
+        help="Inspect a passive .pcap or .pcapng capture file instead of probing a live endpoint.",
+    )
+    probe_parser.add_argument(
+        "--nmap",
+        help="Import open TLS/SSH/STARTTLS targets from an Nmap XML scan file.",
+    )
     probe_parser.add_argument(
         "--protocol",
         choices=["tls", "ssh", "starttls"],
@@ -203,6 +228,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "scan":
+        if args.format == "rego":
+            _write_output(generate_opa_rego_policy(), args.output)
+            return 0
+
         target = Path(args.path)
         if not target.exists():
             print(f"Error: path not found: {args.path}", file=sys.stderr)
@@ -220,6 +249,7 @@ def main(argv: list[str] | None = None) -> int:
                 findings,
                 exposure=args.exposure,
                 data_lifetime_years=args.data_lifetime_years,
+                schema_version=args.cdx_version,
             )
         except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
@@ -239,6 +269,54 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "probe":
+        if args.pcap:
+            try:
+                pcap_results = probe_pcap(args.pcap, cert_sig_alg=args.cert_sig_alg)
+            except (FileNotFoundError, ValueError, OSError) as exc:
+                print(f"Error reading capture {args.pcap}: {exc}", file=sys.stderr)
+                return 1
+            sarif_report = build_sarif_report(args.pcap, pcap_results)
+            _write_output(json.dumps(sarif_report.sarif_json, indent=2), args.output)
+            return 0
+
+        if args.nmap:
+            try:
+                nmap_targets = parse_nmap_xml(args.nmap)
+                nmap_results = []
+                for host, port, proto in nmap_targets:
+                    if proto == "ssh":
+                        nmap_results.append(probe_ssh(host, port=port, timeout=args.timeout))
+                    elif proto == "starttls":
+                        mode = "imap" if port == 143 else "smtp"
+                        nmap_results.append(
+                            probe_starttls(
+                                host,
+                                port=port,
+                                timeout=args.timeout,
+                                starttls_protocol=mode,
+                                cert_sig_alg=args.cert_sig_alg,
+                            )
+                        )
+                    else:
+                        nmap_results.append(
+                            probe_tls(
+                                host,
+                                port=port,
+                                timeout=args.timeout,
+                                cert_sig_alg=args.cert_sig_alg,
+                            )
+                        )
+            except (FileNotFoundError, ValueError, OSError) as exc:
+                print(f"Error probing Nmap targets from {args.nmap}: {exc}", file=sys.stderr)
+                return 1
+            sarif_report = build_sarif_report(args.nmap, nmap_results)
+            _write_output(json.dumps(sarif_report.sarif_json, indent=2), args.output)
+            return 0
+
+        if not args.target:
+            print("Error: target, --pcap, or --nmap is required.", file=sys.stderr)
+            return 1
+
         default_port = 443
         if args.protocol == "ssh":
             default_port = 22

@@ -2,6 +2,7 @@ from collections import Counter
 from fnmatch import fnmatch
 import json
 from pathlib import Path
+from typing import Any
 
 from pqguard.models import CryptoFinding, IgnoreRule, QuantumRisk
 from pqguard.rules import ALGORITHM_RULES
@@ -53,6 +54,28 @@ _TLS_RULE_DOCS: dict[str, tuple[str, str, str]] = {
         "Reduce intermediate chain depth, evaluate ML-DSA-44 vs ML-DSA-65, or adopt Merkle Tree Certificates (MTC).",
     ),
 }
+
+APPROVED_PQC_ALGORITHMS: tuple[str, ...] = (
+    "ML-KEM-512",
+    "ML-KEM-768",
+    "ML-KEM-1024",
+    "X25519MLKEM768",
+    "SecP256r1MLKEM768",
+    "SecP384r1MLKEM1024",
+    "ML-DSA-44",
+    "ML-DSA-65",
+    "ML-DSA-87",
+    "SLH-DSA-SHA2-128s",
+    "SLH-DSA-SHA2-128f",
+    "SLH-DSA-SHA2-192s",
+    "SLH-DSA-SHA2-256s",
+    "SHA-256",
+    "SHA-384",
+    "SHA-512",
+    "SHA3-256",
+    "AES-256-GCM",
+    "ChaCha20-Poly1305",
+)
 
 
 def _normalize_rel(file_path: str, root: Path) -> str:
@@ -211,3 +234,75 @@ def format_rule_explanation(rule_id: str) -> str | None:
                 lines.append(f"Wire/Size Note: {size_note}")
             return "\n".join(lines)
     return None
+
+
+def generate_opa_rego_policy(
+    allowed_algorithms: tuple[str, ...] = APPROVED_PQC_ALGORITHMS,
+) -> str:
+    quoted = ",\n    ".join(f'"{alg}"' for alg in allowed_algorithms)
+    return (
+        "package pqguard.compliance\n\n"
+        "import rego.v1\n\n"
+        "default allow := false\n\n"
+        "approved_pqc_algorithms := {\n"
+        f"    {quoted},\n"
+        "}\n\n"
+        'disallowed_risk_levels := {"critical", "high", "medium"}\n\n'
+        "violation contains msg if {\n"
+        '    not input.specVersion in {"1.6", "1.7"}\n'
+        '    msg := sprintf("Unsupported CBOM specVersion: %v", [object.get(input, "specVersion", "missing")])\n'
+        "}\n\n"
+        "violation contains msg if {\n"
+        "    some component in object.get(input, \"components\", [])\n"
+        '    name := object.get(component, "name", "")\n'
+        "    not name in approved_pqc_algorithms\n"
+        '    msg := sprintf("Non-approved or unparameterized algorithm: %s", [name])\n'
+        "}\n\n"
+        "violation contains msg if {\n"
+        '    some component in object.get(input, "components", [])\n'
+        '    some prop in object.get(component, "properties", [])\n'
+        '    prop.name == "pqguard:quantum_risk"\n'
+        "    prop.value in disallowed_risk_levels\n"
+        '    msg := sprintf("Unacceptable quantum risk (%s) for %s", [prop.value, object.get(component, "name", "unknown")])\n'
+        "}\n\n"
+        "violation contains msg if {\n"
+        '    some component in object.get(input, "components", [])\n'
+        '    alg_props := object.get(object.get(component, "cryptoProperties", {}), "algorithmProperties", {})\n'
+        '    object.get(alg_props, "nistQuantumSecurityLevel", 0) == 0\n'
+        '    msg := sprintf("NIST quantum security level 0 for %s", [object.get(component, "name", "unknown")])\n'
+        "}\n\n"
+        "allow if {\n"
+        "    count(violation) == 0\n"
+        '    input.specVersion in {"1.6", "1.7"}\n'
+        "}\n"
+    )
+
+
+def evaluate_cbom_fail_closed(
+    bom_json: dict[str, Any],
+    allowed_algorithms: tuple[str, ...] = APPROVED_PQC_ALGORITHMS,
+) -> tuple[bool, list[str]]:
+    allowed = set(allowed_algorithms)
+    violations: list[str] = []
+    spec_version = str(bom_json.get("specVersion", ""))
+    if spec_version not in {"1.6", "1.7"}:
+        violations.append(f"Unsupported CBOM specVersion: {spec_version or 'missing'}")
+
+    for component in bom_json.get("components", []):
+        name = str(component.get("name", ""))
+        if name not in allowed:
+            violations.append(f"Non-approved or unparameterized algorithm: {name}")
+        for prop in component.get("properties", []):
+            if prop.get("name") == "pqguard:quantum_risk" and prop.get("value") in {
+                "critical",
+                "high",
+                "medium",
+            }:
+                violations.append(
+                    f"Unacceptable quantum risk ({prop.get('value')}) for {name}"
+                )
+        alg_props = component.get("cryptoProperties", {}).get("algorithmProperties")
+        if isinstance(alg_props, dict) and alg_props.get("nistQuantumSecurityLevel", 0) == 0:
+            violations.append(f"NIST quantum security level 0 for {name}")
+
+    return len(violations) == 0, violations

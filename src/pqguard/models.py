@@ -73,6 +73,7 @@ class CBOMReport:
     bom_json: dict[str, Any] = field(default_factory=dict)
     exposure: ExposureLevel = ExposureLevel.PUBLIC
     data_lifetime_years: int = 10
+    schema_version: str = "1.6"
 
 
 class ProbeSeverity(str, Enum):

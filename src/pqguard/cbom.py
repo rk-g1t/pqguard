@@ -13,7 +13,7 @@ from cyclonedx.model.crypto import (
     CryptoProperties,
 )
 from cyclonedx.model.tool import ToolRepository
-from cyclonedx.output.json import JsonV1Dot6
+from cyclonedx.output.json import JsonV1Dot6, JsonV1Dot7
 
 from pqguard import __version__
 from pqguard.models import CBOMReport, CryptoFinding, ExposureLevel, PrimitiveType
@@ -76,7 +76,10 @@ def build_cbom_report(
     *,
     exposure: ExposureLevel | str = ExposureLevel.PUBLIC,
     data_lifetime_years: int = 10,
+    schema_version: str = "1.6",
 ) -> CBOMReport:
+    if schema_version not in {"1.6", "1.7"}:
+        raise ValueError(f"Unsupported CycloneDX schema version: {schema_version}")
     resolved_exposure = (
         exposure if isinstance(exposure, ExposureLevel) else ExposureLevel(exposure)
     )
@@ -146,7 +149,8 @@ def build_cbom_report(
         components=components,
     )
 
-    bom_json: dict[str, Any] = json.loads(JsonV1Dot6(bom).output_as_string())
+    formatter_cls = JsonV1Dot7 if schema_version == "1.7" else JsonV1Dot6
+    bom_json: dict[str, Any] = json.loads(formatter_cls(bom).output_as_string())
     return CBOMReport(
         target_path=target_path,
         findings=findings,
@@ -154,4 +158,5 @@ def build_cbom_report(
         bom_json=bom_json,
         exposure=resolved_exposure,
         data_lifetime_years=data_lifetime_years,
+        schema_version=schema_version,
     )

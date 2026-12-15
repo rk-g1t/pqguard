@@ -1,7 +1,9 @@
 import os
+from pathlib import Path
 import socket
 import ssl
 import struct
+import xml.etree.ElementTree as ET
 
 from pqguard.models import CertChainBudget, ProbeSeverity, ProbeStatus, TLSProbeResult
 
@@ -542,3 +544,211 @@ def probe_starttls(
         is_hrr=False,
         cert_sig_alg=cert_sig_alg,
     )
+
+
+def _extract_ip_tcp_payload(frame: bytes, link_type: int) -> tuple[str, int, str, int, bytes] | None:
+    offset = 0
+    if link_type == 1:
+        if len(frame) < 14:
+            return None
+        ethertype = struct.unpack("!H", frame[12:14])[0]
+        offset = 14
+        if ethertype == 0x8100 and len(frame) >= 18:
+            ethertype = struct.unpack("!H", frame[16:18])[0]
+            offset = 18
+        if ethertype not in {0x0800, 0x86DD}:
+            return None
+    elif link_type == 0:
+        if len(frame) < 4:
+            return None
+        offset = 4
+    elif link_type != 101:
+        return None
+
+    if offset >= len(frame):
+        return None
+    version = frame[offset] >> 4
+    if version == 4:
+        if len(frame) < offset + 20:
+            return None
+        ihl = (frame[offset] & 0x0F) * 4
+        if ihl < 20 or len(frame) < offset + ihl or frame[offset + 9] != 6:
+            return None
+        src_ip = socket.inet_ntop(socket.AF_INET, frame[offset + 12 : offset + 16])
+        dst_ip = socket.inet_ntop(socket.AF_INET, frame[offset + 16 : offset + 20])
+        tcp_offset = offset + ihl
+    elif version == 6:
+        if len(frame) < offset + 40 or frame[offset + 6] != 6:
+            return None
+        src_ip = socket.inet_ntop(socket.AF_INET6, frame[offset + 8 : offset + 24])
+        dst_ip = socket.inet_ntop(socket.AF_INET6, frame[offset + 24 : offset + 40])
+        tcp_offset = offset + 40
+    else:
+        return None
+
+    if len(frame) < tcp_offset + 20:
+        return None
+    src_port, dst_port = struct.unpack("!HH", frame[tcp_offset : tcp_offset + 4])
+    tcp_hdr_len = (frame[tcp_offset + 12] >> 4) * 4
+    if tcp_hdr_len < 20 or len(frame) < tcp_offset + tcp_hdr_len:
+        return None
+    return src_ip, src_port, dst_ip, dst_port, frame[tcp_offset + tcp_hdr_len :]
+
+
+def _iter_pcap_frames(raw: bytes) -> list[tuple[int, bytes]]:
+    if len(raw) < 4:
+        raise ValueError("Empty or invalid capture file.")
+    magic_le = struct.unpack("<I", raw[:4])[0]
+    if magic_le in {0xA1B2C3D4, 0xA1B23C4D, 0xD4C3B2A1, 0x4D3CB2A1}:
+        if len(raw) < 24:
+            raise ValueError("Truncated PCAP global header.")
+        endian = "<" if magic_le in {0xA1B2C3D4, 0xA1B23C4D} else ">"
+        link_type = struct.unpack(f"{endian}I", raw[20:24])[0]
+        pos = 24
+        frames: list[tuple[int, bytes]] = []
+        while pos + 16 <= len(raw):
+            _, _, incl_len, _ = struct.unpack(f"{endian}IIII", raw[pos : pos + 16])
+            pos += 16
+            if pos + incl_len > len(raw):
+                break
+            frames.append((link_type, raw[pos : pos + incl_len]))
+            pos += incl_len
+        return frames
+
+    if magic_le == 0x0A0D0D0A:
+        if len(raw) < 28:
+            raise ValueError("Truncated PCAPNG section header.")
+        bom = struct.unpack("<I", raw[8:12])[0]
+        endian = "<" if bom == 0x1A2B3C4D else ">"
+        pos = 0
+        link_types: list[int] = []
+        frames = []
+        while pos + 12 <= len(raw):
+            block_type, total_len = struct.unpack(f"{endian}II", raw[pos : pos + 8])
+            if total_len < 12 or pos + total_len > len(raw):
+                break
+            body = raw[pos + 8 : pos + total_len - 4]
+            if block_type == 0x00000001 and len(body) >= 2:
+                link_types.append(struct.unpack(f"{endian}H", body[:2])[0])
+            elif block_type == 0x00000006 and len(body) >= 20:
+                iface_id, _, _, cap_len, _ = struct.unpack(f"{endian}IIIII", body[:20])
+                lt = link_types[iface_id] if iface_id < len(link_types) else 1
+                frames.append((lt, body[20 : 20 + cap_len]))
+            elif block_type == 0x00000003 and len(body) >= 4:
+                lt = link_types[0] if link_types else 1
+                frames.append((lt, body[4:]))
+            pos += total_len
+        return frames
+
+    raise ValueError("Unrecognized PCAP/PCAPNG file signature.")
+
+
+def _iter_tls_records(payload: bytes) -> list[bytes]:
+    records: list[bytes] = []
+    pos = 0
+    while pos + 5 <= len(payload):
+        content_type = payload[pos]
+        rec_len = struct.unpack("!H", payload[pos + 3 : pos + 5])[0]
+        if content_type != _TLS_HANDSHAKE_CONTENT_TYPE or pos + 5 + rec_len > len(payload):
+            break
+        records.append(payload[pos : pos + 5 + rec_len])
+        pos += 5 + rec_len
+    return records
+
+
+def probe_pcap(
+    pcap_path: str | Path, *, cert_sig_alg: str = "ML-DSA-44"
+) -> list[TLSProbeResult]:
+    path = Path(pcap_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Capture file not found: {pcap_path}")
+
+    frames = _iter_pcap_frames(path.read_bytes())
+    client_hello_sizes: dict[tuple[str, int, str, int], int] = {}
+    results: list[TLSProbeResult] = []
+    seen_endpoints: set[tuple[str, int, str, bool]] = set()
+
+    for link_type, frame in frames:
+        parsed = _extract_ip_tcp_payload(frame, link_type)
+        if parsed is None:
+            continue
+        src_ip, src_port, dst_ip, dst_port, payload = parsed
+        for record in _iter_tls_records(payload):
+            if len(record) < 6:
+                continue
+            hs_type = record[5]
+            if hs_type == 1:
+                client_hello_sizes[(src_ip, src_port, dst_ip, dst_port)] = len(record)
+            elif hs_type == 2:
+                tls_ver, group, cipher, is_hrr = parse_server_hello_details(record)
+                if cipher is None and tls_ver is None and group is None:
+                    continue
+                resolved_ver = tls_ver or "TLSv1.2"
+                resolved_cipher = cipher or "unknown"
+                resolved_group = group or _infer_classical_group(resolved_cipher)
+                dedup_key = (src_ip, src_port, resolved_group, is_hrr)
+                if dedup_key in seen_endpoints:
+                    continue
+                seen_endpoints.add(dedup_key)
+                ch_len = client_hello_sizes.get((dst_ip, dst_port, src_ip, src_port), 0)
+                results.append(
+                    _finalize_tls_result(
+                        src_ip,
+                        src_port,
+                        resolved_ver,
+                        resolved_group,
+                        resolved_cipher,
+                        protocol="pcap",
+                        client_hello_bytes=ch_len,
+                        is_hrr=is_hrr,
+                        cert_sig_alg=cert_sig_alg,
+                    )
+                )
+    return results
+
+
+def parse_nmap_xml(xml_path: str | Path) -> list[tuple[str, int, str]]:
+    path = Path(xml_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Nmap XML file not found: {xml_path}")
+    tree = ET.parse(path)
+    root = tree.getroot()
+    targets: list[tuple[str, int, str]] = []
+    seen: set[tuple[str, int, str]] = set()
+
+    for host_el in root.findall("host"):
+        hostname_el = host_el.find("./hostnames/hostname")
+        host_name = hostname_el.attrib.get("name", "").strip() if hostname_el is not None else ""
+        if not host_name:
+            for addr_el in host_el.findall("address"):
+                if addr_el.attrib.get("addrtype") in {"ipv4", "ipv6"}:
+                    host_name = addr_el.attrib.get("addr", "").strip()
+                    break
+        if not host_name:
+            continue
+
+        for port_el in host_el.findall("./ports/port"):
+            if port_el.attrib.get("protocol", "tcp") != "tcp":
+                continue
+            state_el = port_el.find("state")
+            if state_el is None or state_el.attrib.get("state") != "open":
+                continue
+            port_id = int(port_el.attrib["portid"])
+            svc_el = port_el.find("service")
+            svc_name = svc_el.attrib.get("name", "").lower() if svc_el is not None else ""
+            tunnel = svc_el.attrib.get("tunnel", "").lower() if svc_el is not None else ""
+
+            if svc_name == "ssh" or port_id == 22:
+                proto = "ssh"
+            elif svc_name in {"smtp", "submission", "imap"} or port_id in {587, 143}:
+                proto = "starttls"
+            elif tunnel == "ssl" or svc_name in {"https", "ssl", "tls", "smtps", "imaps", "pop3s"} or port_id in {443, 8443, 465, 993, 995}:
+                proto = "tls"
+            else:
+                continue
+
+            entry = (host_name, port_id, proto)
+            if entry not in seen:
+                seen.add(entry)
+                targets.append(entry)
+    return targets
