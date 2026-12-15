@@ -1,0 +1,91 @@
+name: PQGuard PQC Scanner and TLS Prober
+description: Scan repositories, certificates, configs, and containers for quantum-vulnerable cryptography or probe live TLS/SSH endpoints.
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  command:
+    description: Subcommand to run (scan or probe).
+    required: false
+    default: scan
+  path:
+    description: Target file or directory path for pqguard scan.
+    required: false
+    default: .
+  targets:
+    description: Space-separated host[:port] targets for pqguard probe.
+    required: false
+    default: ""
+  format:
+    description: Output format (sarif, cbom, rego for scan; sarif, json, csv, html for probe).
+    required: false
+    default: sarif
+  output:
+    description: Output file path for the generated report.
+    required: false
+    default: pqguard-results.sarif
+  fail-on:
+    description: Fail threshold (critical, high, medium, low, any).
+    required: false
+    default: ""
+  exposure:
+    description: Exposure level for HNDL scoring (public, internal, airgapped).
+    required: false
+    default: public
+  data-lifetime-years:
+    description: Confidentiality lifetime in years for HNDL scoring.
+    required: false
+    default: "10"
+  python-version:
+    description: Python version used to run PQGuard.
+    required: false
+    default: "3.12"
+
+outputs:
+  output-file:
+    description: Path to the generated report file.
+    value: ${{ steps.run-pqguard.outputs.output-file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install PQGuard
+      shell: bash
+      run: python -m pip install --no-cache-dir "${{ github.action_path }}"
+
+    - name: Run PQGuard
+      id: run-pqguard
+      shell: bash
+      env:
+        PQG_COMMAND: ${{ inputs.command }}
+        PQG_PATH: ${{ inputs.path }}
+        PQG_TARGETS: ${{ inputs.targets }}
+        PQG_FORMAT: ${{ inputs.format }}
+        PQG_OUTPUT: ${{ inputs.output }}
+        PQG_FAIL_ON: ${{ inputs.fail-on }}
+        PQG_EXPOSURE: ${{ inputs.exposure }}
+        PQG_LIFETIME: ${{ inputs.data-lifetime-years }}
+      run: |
+        set -euo pipefail
+        echo "output-file=${PQG_OUTPUT}" >> "${GITHUB_OUTPUT}"
+        args=()
+        if [ "${PQG_COMMAND}" = "probe" ]; then
+          args+=(probe)
+          if [ -n "${PQG_TARGETS}" ]; then
+            read -r -a target_arr <<< "${PQG_TARGETS}"
+            args+=("${target_arr[@]}")
+          fi
+          args+=(--format "${PQG_FORMAT}" -o "${PQG_OUTPUT}")
+        else
+          args+=(scan "${PQG_PATH}" --format "${PQG_FORMAT}" --exposure "${PQG_EXPOSURE}" --data-lifetime-years "${PQG_LIFETIME}" -o "${PQG_OUTPUT}")
+        fi
+        if [ -n "${PQG_FAIL_ON}" ]; then
+          args+=(--fail-on "${PQG_FAIL_ON}")
+        fi
+        pqguard "${args[@]}"

@@ -8,11 +8,21 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12"]
+        include:
+          - os: ubuntu-latest
+            python-version: "3.11"
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: ubuntu-latest
+            python-version: "3.13"
+          - os: windows-latest
+            python-version: "3.12"
+          - os: macos-latest
+            python-version: "3.12"
 
     steps:
       - uses: actions/checkout@v4
@@ -32,14 +42,36 @@ jobs:
 
       - name: CLI smoke check
         run: |
-          pqguard scan tests/fixtures --format cbom
-          pqguard report tests/fixtures --output /tmp/report.html
+          pqguard --help
+          pqguard explain RSA
+          pqguard explain PQG-TLS-005
+          pqguard scan tests/fixtures --format cbom --cdx-version 1.7 -o cbom17.json
+          pqguard scan tests/fixtures --format sarif -o scan.sarif
+          pqguard scan tests/fixtures --format rego -o policy.rego
+          pqguard migrate tests/fixtures/vuln_python.py --mode crypto-agile --format json -o migrate.json
+          pqguard report tests/fixtures --output pqguard-report.html
 
       - name: Self-scan src/ CBOM
-        run: pqguard scan src/ --format cbom > pqguard-cbom.json
+        if: matrix.os == 'ubuntu-latest'
+        run: pqguard scan src/ --format cbom -o pqguard-cbom.json
 
       - name: Upload CBOM artifact
+        if: matrix.os == 'ubuntu-latest'
         uses: actions/upload-artifact@v4
         with:
           name: pqguard-cbom-${{ matrix.python-version }}
           path: pqguard-cbom.json
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t pqguard:ci .
+
+      - name: Verify container CLI and 8-language/SARIF scan
+        run: |
+          docker run --rm pqguard:ci --help
+          docker run --rm -v "${{ github.workspace }}:/target" pqguard:ci scan /target/tests/fixtures --format sarif
+          docker run --rm -v "${{ github.workspace }}:/target" pqguard:ci scan /target/tests/fixtures --cdx-version 1.7

@@ -6,7 +6,22 @@ build-backend = "setuptools.build_meta"
 name = "pqguard"
 version = "0.6.0"
 description = "Multi-language PQC static AST scanner and TLS fallback prober"
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "rk-g1t", email = "ryankhatib.rk@gmail.com" }]
 requires-python = ">=3.10"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security :: Cryptography",
+]
 dependencies = [
     "cryptography>=42.0",
     "cyclonedx-python-lib>=11.0",
@@ -25,6 +40,11 @@ dev = [
     "pytest>=8.0",
     "cyclonedx-python-lib[json-validation]>=11.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/rk-g1t/pqguard"
+Repository = "https://github.com/rk-g1t/pqguard"
+Issues = "https://github.com/rk-g1t/pqguard/issues"
 
 [project.scripts]
 pqguard = "pqguard.cli:main"
