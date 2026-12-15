@@ -148,6 +148,22 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Output format (default: diff).",
     )
     migrate_parser.add_argument(
+        "--mode",
+        choices=["direct", "crypto-agile"],
+        default="direct",
+        help="Migration strategy: direct library swap or crypto-agile provider wrapper (default: direct).",
+    )
+    migrate_parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="Run post-apply syntax, re-scan, secret-redaction, and optional test checks with rollback on failure.",
+    )
+    migrate_parser.add_argument(
+        "--test-cmd",
+        default=None,
+        help="Optional test command to run during --verify (e.g. 'pytest -q').",
+    )
+    migrate_parser.add_argument(
         "-o",
         "--output",
         help="Write migration output to file instead of stdout.",
@@ -353,12 +369,20 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
         findings = scan_path(target)
-        plan, diff_text = build_migration(findings, apply=args.apply)
+        plan, diff_text = build_migration(
+            findings,
+            apply=args.apply,
+            mode=args.mode,
+            verify=args.verify,
+            test_cmd=args.test_cmd,
+        )
         if args.format == "json":
             _write_output(
                 json.dumps(plan_to_dict(plan, applied=args.apply), indent=2),
                 args.output,
             )
+            if plan.verification is not None and not plan.verification.passed:
+                return 2
             return 0
 
         _write_output(diff_text, args.output)
@@ -371,6 +395,10 @@ def main(argv: list[str] | None = None) -> int:
                 )
         for wire_warning in plan.wire_warnings:
             print(f"[wire-budget] {wire_warning}", file=sys.stderr)
+        if plan.verification is not None and not plan.verification.passed:
+            for err in plan.verification.errors:
+                print(f"[verify-error] {err}", file=sys.stderr)
+            return 2
         return 0
 
     if args.command in ("dashboard", "report"):
