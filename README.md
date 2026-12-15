@@ -12,8 +12,8 @@ PQGuard inventories quantum-vulnerable primitives across source repositories, ve
 
 | Module | Source | Role | Output |
 |:--- |:--- |:--- |:--- |
-| `scanner` | `src/pqguard/scanner.py`, `cbom.py`, `rules.py` | Scans Python (`ast`) and C, C++, Rust (`tree-sitter`) for RSA, ECDSA, ECDH, ECC, DSA, DH, MD5, and SHA-1. | CycloneDX 1.6 CBOM JSON |
-| `prober` | `src/pqguard/prober.py`, `sarif.py` | Sends TLS 1.3 `ClientHello` probes offering `X25519MLKEM768` and hybrid groups to detect silent classical fallback. | SARIF v2.1.0 JSON |
+| `scanner` | `src/pqguard/scanner.py`, `cbom.py`, `rules.py`, `policy.py` | Scans Python (`ast`), C/C++/Rust (`tree-sitter`), manifests, and IaC TLS configs for classical, broken/draft PQC, and unresolved crypto calls. | CycloneDX 1.6 CBOM JSON |
+| `prober` | `src/pqguard/prober.py`, `sarif.py` | Probes live TLS 1.3 (including MTU/HRR checks), SSH, and SMTP/IMAP STARTTLS endpoints and separates supported, negotiated, fallback, and inconclusive states. | SARIF v2.1.0 JSON |
 | `migrator` | `src/pqguard/migrator.py` | Plans and formats dry-run or `--apply` patches targeting `ML-KEM-768`, `ML-DSA-65`, `liboqs`, and `SHA-256` with ABI warnings. | Unified diff / JSON plan |
 | `dashboard` | `src/pqguard/dashboard.py`, `cli.py` | Aggregates CBOM, TLS probe, Quantum Risk Score, and migration diffs into a local HTTP server or static HTML file. | Live web UI / HTML report |
 
@@ -40,10 +40,25 @@ pytest
 pqguard scan tests/fixtures/ --format cbom -o cbom.json
 ```
 
-### Probe live TLS 1.3 endpoints (SARIF v2.1.0)
+Filter known findings or enforce CI thresholds with `.pqcignore`, `--baseline`, and `--fail-on`:
+
+```bash
+pqguard scan . --baseline cbom-baseline.json --fail-on high
+```
+
+### Probe live TLS, SSH, and STARTTLS endpoints (SARIF v2.1.0)
 
 ```bash
 pqguard probe pq.cloudflareresearch.com:443 --format sarif -o probe.sarif
+pqguard probe example.com:22 --protocol ssh
+pqguard probe mail.example.com:587 --protocol starttls --starttls-mode smtp
+```
+
+### Explain rule IDs and PQC wire sizes
+
+```bash
+pqguard explain RSA
+pqguard explain PQG-TLS-001
 ```
 
 ### Generate PQC migration diffs (Unified diff / JSON)
