@@ -1,3 +1,5 @@
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import socket
@@ -867,3 +869,68 @@ def parse_nmap_xml(xml_path: str | Path) -> list[tuple[str, int, str]]:
                 seen.add(entry)
                 targets.append(entry)
     return targets
+
+
+def parse_targets_file(
+    targets_path: str | Path,
+    *,
+    default_port: int = 443,
+    protocol: str = "tls",
+) -> list[tuple[str, int, str]]:
+    path = Path(targets_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Targets file not found: {targets_path}")
+
+    targets: list[tuple[str, int, str]] = []
+    for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        cleaned = raw_line.split("#", 1)[0].strip()
+        if not cleaned:
+            continue
+        host, port = parse_target(cleaned, default_port=default_port)
+        targets.append((host, port, protocol))
+    return targets
+
+
+def probe_targets(
+    targets: list[tuple[str, int, str]],
+    *,
+    timeout: float = 5.0,
+    cert_sig_alg: str | None = None,
+    starttls_mode: str = "smtp",
+    max_workers: int = 16,
+    tls_probe_fn: Callable[..., TLSProbeResult] = probe_tls,
+    ssh_probe_fn: Callable[..., TLSProbeResult] = probe_ssh,
+    starttls_probe_fn: Callable[..., TLSProbeResult] = probe_starttls,
+) -> list[TLSProbeResult]:
+    if max_workers < 1:
+        raise ValueError("max_workers must be at least 1")
+    if not targets:
+        return []
+
+    extra_kwargs = {"cert_sig_alg": cert_sig_alg} if cert_sig_alg is not None else {}
+
+    def _run_target(item: tuple[str, int, str]) -> TLSProbeResult:
+        host, port, proto = item
+        if proto == "ssh":
+            return ssh_probe_fn(host, port=port, timeout=timeout)
+        if proto == "starttls":
+            mode = "imap" if port == 143 else starttls_mode
+            return starttls_probe_fn(
+                host,
+                port=port,
+                timeout=timeout,
+                starttls_protocol=mode,
+                **extra_kwargs,
+            )
+        return tls_probe_fn(
+            host,
+            port=port,
+            timeout=timeout,
+            **extra_kwargs,
+        )
+
+    if len(targets) == 1 or max_workers == 1:
+        return [_run_target(item) for item in targets]
+
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(targets))) as executor:
+        return list(executor.map(_run_target, targets))

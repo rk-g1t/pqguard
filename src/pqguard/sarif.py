@@ -1,3 +1,7 @@
+import csv
+from html import escape
+import io
+import json
 from pathlib import Path
 import re
 from typing import Any
@@ -402,3 +406,113 @@ def build_sarif_report(target: str, results: list[TLSProbeResult]) -> SARIFRepor
         results=results,
         sarif_json=sarif_json,
     )
+
+
+def _probe_result_to_dict(result: TLSProbeResult) -> dict[str, Any]:
+    return {
+        "host": result.host,
+        "port": result.port,
+        "protocol": result.protocol,
+        "status": result.status.value if result.status else ProbeStatus.CLASSICAL_FALLBACK.value,
+        "tls_version": result.tls_version,
+        "negotiated_group": result.negotiated_group,
+        "cipher_suite": result.cipher_suite,
+        "pqc_hybrid_supported": result.pqc_hybrid_supported,
+        "classical_fallback_detected": result.classical_fallback_detected,
+        "severity": result.severity.value,
+        "client_hello_bytes": result.client_hello_bytes,
+        "mtu_exceeded": result.mtu_exceeded,
+        "hello_retry_requested": result.hello_retry_requested,
+        "supported_groups": list(result.supported_groups),
+        "classical_cert_chain_bytes": result.classical_cert_chain_bytes,
+        "estimated_pqc_cert_chain_bytes": result.estimated_pqc_cert_chain_bytes,
+        "cert_chain_bloat_risk": result.cert_chain_bloat_risk,
+        "signature_algorithm": result.signature_algorithm,
+        "error": result.error or "",
+    }
+
+
+def format_probe_results(
+    target: str, results: list[TLSProbeResult], output_format: str
+) -> str:
+    fmt = output_format.lower()
+    if fmt == "sarif":
+        return json.dumps(build_sarif_report(target, results).sarif_json, indent=2)
+
+    rows = [_probe_result_to_dict(r) for r in results]
+    if fmt == "json":
+        summary = {
+            "negotiated": sum(1 for r in rows if r["status"] == ProbeStatus.NEGOTIATED.value),
+            "supported": sum(1 for r in rows if r["status"] == ProbeStatus.SUPPORTED.value),
+            "classical_fallback": sum(
+                1 for r in rows if r["status"] == ProbeStatus.CLASSICAL_FALLBACK.value
+            ),
+            "inconclusive": sum(1 for r in rows if r["status"] == ProbeStatus.INCONCLUSIVE.value),
+            "cert_chain_bloat_risk": sum(1 for r in rows if r["cert_chain_bloat_risk"]),
+        }
+        return json.dumps(
+            {
+                "target": target,
+                "count": len(rows),
+                "summary": summary,
+                "results": rows,
+            },
+            indent=2,
+        )
+
+    if fmt == "csv":
+        fieldnames = [
+            "host",
+            "port",
+            "protocol",
+            "status",
+            "tls_version",
+            "negotiated_group",
+            "cipher_suite",
+            "pqc_hybrid_supported",
+            "classical_fallback_detected",
+            "severity",
+            "client_hello_bytes",
+            "mtu_exceeded",
+            "hello_retry_requested",
+            "classical_cert_chain_bytes",
+            "estimated_pqc_cert_chain_bytes",
+            "cert_chain_bloat_risk",
+            "signature_algorithm",
+            "error",
+        ]
+        buf = io.StringIO()
+        writer = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore", lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+        return buf.getvalue()
+
+    if fmt == "html":
+        table_rows = "\n".join(
+            "<tr>"
+            f"<td>{escape(str(r['host']))}:{escape(str(r['port']))}</td>"
+            f"<td>{escape(str(r['protocol']))}</td>"
+            f"<td>{escape(str(r['status']))}</td>"
+            f"<td>{escape(str(r['tls_version']))}</td>"
+            f"<td>{escape(str(r['negotiated_group']))}</td>"
+            f"<td>{escape(str(r['severity']))}</td>"
+            f"<td>{escape(str(r['estimated_pqc_cert_chain_bytes']))} B</td>"
+            f"<td>{escape(str(r['error']))}</td>"
+            "</tr>"
+            for r in rows
+        )
+        return (
+            "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
+            f"<title>PQGuard Probe Report - {escape(target)}</title>\n"
+            "<style>body{background:#0f172a;color:#e2e8f0;font-family:system-ui,sans-serif;padding:24px}"
+            "table{width:100%;border-collapse:collapse;margin-top:16px}"
+            "th,td{border:1px solid #334155;padding:8px 10px;text-align:left;font-size:14px}"
+            "th{background:#1e293b}</style>\n</head>\n<body>\n"
+            f"<h1>PQGuard Probe Report: {escape(target)}</h1>\n"
+            f"<p>Endpoints probed: {len(rows)}</p>\n"
+            "<table><thead><tr><th>Endpoint</th><th>Protocol</th><th>Status</th>"
+            "<th>Version</th><th>Group</th><th>Severity</th><th>Est. PQC Chain</th>"
+            f"<th>Error</th></tr></thead>\n<tbody>\n{table_rows}\n</tbody></table>\n</body>\n</html>\n"
+        )
+
+    raise ValueError(f"Unsupported probe output format: {output_format}")

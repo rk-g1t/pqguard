@@ -15,16 +15,19 @@ from pqguard.policy import (
     format_rule_explanation,
     generate_opa_rego_policy,
     meets_fail_threshold,
+    probe_meets_fail_threshold,
 )
 from pqguard.prober import (
     parse_nmap_xml,
     parse_target,
+    parse_targets_file,
     probe_pcap,
     probe_ssh,
     probe_starttls,
+    probe_targets,
     probe_tls,
 )
-from pqguard.sarif import build_sarif_report, build_scan_sarif_report
+from pqguard.sarif import build_sarif_report, build_scan_sarif_report, format_probe_results
 from pqguard.scanner import scan_path
 
 
@@ -85,8 +88,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Required confidentiality lifetime in years for HNDL scoring (default: 10).",
     )
 
-    probe_parser = subparsers.add_parser("probe", help="Probe a live TLS, SSH, or STARTTLS endpoint for PQC support.")
-    probe_parser.add_argument("target", nargs="?", help="Target host or host:port (default port: 443/22/587/143).")
+    probe_parser = subparsers.add_parser("probe", help="Probe live TLS, SSH, or STARTTLS endpoints for PQC support.")
+    probe_parser.add_argument("targets", nargs="*", help="Target host or host:port (repeatable; default port: 443/22/587/143).")
+    probe_parser.add_argument(
+        "--targets-file",
+        help="Path to a newline-delimited list of target endpoints to probe concurrently.",
+    )
     probe_parser.add_argument(
         "--pcap",
         help="Inspect a passive .pcap or .pcapng capture file instead of probing a live endpoint.",
@@ -109,9 +116,20 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     probe_parser.add_argument(
         "--format",
-        choices=["sarif"],
+        choices=["sarif", "json", "csv", "html"],
         default="sarif",
         help="Output format (default: sarif).",
+    )
+    probe_parser.add_argument(
+        "--fail-on",
+        choices=["critical", "high", "medium", "low", "any"],
+        help="Exit with code 2 if any probe result meets or exceeds the given severity threshold.",
+    )
+    probe_parser.add_argument(
+        "--workers",
+        type=int,
+        default=16,
+        help="Maximum concurrent probe workers for multi-target/Nmap scans (default: 16).",
     )
     probe_parser.add_argument(
         "--timeout",
@@ -128,7 +146,7 @@ def _build_parser() -> argparse.ArgumentParser:
     probe_parser.add_argument(
         "-o",
         "--output",
-        help="Write SARIF output to file instead of stdout.",
+        help="Write probe output to file instead of stdout.",
     )
 
     migrate_parser = subparsers.add_parser(
@@ -318,81 +336,70 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "probe":
+        if args.workers < 1:
+            print("Error: --workers must be at least 1.", file=sys.stderr)
+            return 1
+
         if args.pcap:
             try:
-                pcap_results = probe_pcap(args.pcap, cert_sig_alg=args.cert_sig_alg)
+                probe_results = probe_pcap(args.pcap, cert_sig_alg=args.cert_sig_alg)
             except (FileNotFoundError, ValueError, OSError) as exc:
                 print(f"Error reading capture {args.pcap}: {exc}", file=sys.stderr)
                 return 1
-            sarif_report = build_sarif_report(args.pcap, pcap_results)
-            _write_output(json.dumps(sarif_report.sarif_json, indent=2), args.output)
-            return 0
-
-        if args.nmap:
-            try:
-                nmap_targets = parse_nmap_xml(args.nmap)
-                nmap_results = []
-                for host, port, proto in nmap_targets:
-                    if proto == "ssh":
-                        nmap_results.append(probe_ssh(host, port=port, timeout=args.timeout))
-                    elif proto == "starttls":
-                        mode = "imap" if port == 143 else "smtp"
-                        nmap_results.append(
-                            probe_starttls(
-                                host,
-                                port=port,
-                                timeout=args.timeout,
-                                starttls_protocol=mode,
-                                cert_sig_alg=args.cert_sig_alg,
-                            )
-                        )
-                    else:
-                        nmap_results.append(
-                            probe_tls(
-                                host,
-                                port=port,
-                                timeout=args.timeout,
-                                cert_sig_alg=args.cert_sig_alg,
-                            )
-                        )
-            except (FileNotFoundError, ValueError, OSError) as exc:
-                print(f"Error probing Nmap targets from {args.nmap}: {exc}", file=sys.stderr)
-                return 1
-            sarif_report = build_sarif_report(args.nmap, nmap_results)
-            _write_output(json.dumps(sarif_report.sarif_json, indent=2), args.output)
-            return 0
-
-        if not args.target:
-            print("Error: target, --pcap, or --nmap is required.", file=sys.stderr)
-            return 1
-
-        default_port = 443
-        if args.protocol == "ssh":
-            default_port = 22
-        elif args.protocol == "starttls":
-            default_port = 143 if args.starttls_mode == "imap" else 587
-        try:
-            host, port = parse_target(args.target, default_port=default_port)
+            target_label = args.pcap
+        else:
+            default_port = 443
             if args.protocol == "ssh":
-                probe_result = probe_ssh(host, port=port, timeout=args.timeout)
+                default_port = 22
             elif args.protocol == "starttls":
-                probe_result = probe_starttls(
-                    host,
-                    port=port,
-                    timeout=args.timeout,
-                    starttls_protocol=args.starttls_mode,
-                    cert_sig_alg=args.cert_sig_alg,
-                )
-            else:
-                probe_result = probe_tls(
-                    host, port=port, timeout=args.timeout, cert_sig_alg=args.cert_sig_alg
-                )
-        except (ValueError, OSError) as exc:
-            print(f"Error probing {args.target}: {exc}", file=sys.stderr)
-            return 1
+                default_port = 143 if args.starttls_mode == "imap" else 587
 
-        sarif_report = build_sarif_report(f"{host}:{port}", [probe_result])
-        _write_output(json.dumps(sarif_report.sarif_json, indent=2), args.output)
+            probe_list: list[tuple[str, int, str]] = []
+            try:
+                if args.nmap:
+                    probe_list.extend(parse_nmap_xml(args.nmap))
+                if args.targets_file:
+                    probe_list.extend(
+                        parse_targets_file(
+                            args.targets_file,
+                            default_port=default_port,
+                            protocol=args.protocol,
+                        )
+                    )
+                for raw_target in args.targets:
+                    host, port = parse_target(raw_target, default_port=default_port)
+                    probe_list.append((host, port, args.protocol))
+
+                if not probe_list:
+                    print("Error: target, --targets-file, --pcap, or --nmap is required.", file=sys.stderr)
+                    return 1
+
+                probe_results = probe_targets(
+                    probe_list,
+                    timeout=args.timeout,
+                    cert_sig_alg=args.cert_sig_alg,
+                    starttls_mode=args.starttls_mode,
+                    max_workers=args.workers,
+                    tls_probe_fn=probe_tls,
+                    ssh_probe_fn=probe_ssh,
+                    starttls_probe_fn=probe_starttls,
+                )
+            except (FileNotFoundError, ValueError, OSError) as exc:
+                print(f"Error probing targets: {exc}", file=sys.stderr)
+                return 1
+
+            if args.nmap and not args.targets and not args.targets_file:
+                target_label = args.nmap
+            elif args.targets_file and not args.targets and not args.nmap:
+                target_label = args.targets_file
+            elif len(probe_list) == 1:
+                target_label = f"{probe_list[0][0]}:{probe_list[0][1]}"
+            else:
+                target_label = f"{len(probe_list)} targets"
+
+        _write_output(format_probe_results(target_label, probe_results, args.format), args.output)
+        if probe_meets_fail_threshold(probe_results, args.fail_on):
+            return 2
         return 0
 
     if args.command == "migrate":

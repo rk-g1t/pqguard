@@ -4,7 +4,14 @@ import json
 from pathlib import Path
 from typing import Any
 
-from pqguard.models import CryptoFinding, IgnoreRule, QuantumRisk
+from pqguard.models import (
+    CryptoFinding,
+    IgnoreRule,
+    ProbeSeverity,
+    ProbeStatus,
+    QuantumRisk,
+    TLSProbeResult,
+)
 from pqguard.rules import ALGORITHM_RULES
 
 _RISK_RANK: dict[QuantumRisk, int] = {
@@ -12,6 +19,14 @@ _RISK_RANK: dict[QuantumRisk, int] = {
     QuantumRisk.MEDIUM: 2,
     QuantumRisk.HIGH: 3,
     QuantumRisk.CRITICAL: 4,
+}
+
+_PROBE_SEVERITY_RANK: dict[ProbeSeverity, int] = {
+    ProbeSeverity.NONE: 0,
+    ProbeSeverity.LOW: 1,
+    ProbeSeverity.MEDIUM: 2,
+    ProbeSeverity.HIGH: 3,
+    ProbeSeverity.CRITICAL: 4,
 }
 
 _SIZE_NOTES: dict[str, str] = {
@@ -214,6 +229,22 @@ def meets_fail_threshold(findings: list[CryptoFinding], fail_on: str | None) -> 
         return bool(findings)
     threshold_rank = _RISK_RANK[QuantumRisk(normalized)]
     return any(_RISK_RANK[f.quantum_risk] >= threshold_rank for f in findings)
+
+
+def probe_meets_fail_threshold(results: list[TLSProbeResult], fail_on: str | None) -> bool:
+    if not fail_on or not results:
+        return False
+    normalized = fail_on.lower()
+    if normalized == "any":
+        return any(
+            r.severity != ProbeSeverity.NONE
+            or r.classical_fallback_detected
+            or r.status == ProbeStatus.INCONCLUSIVE
+            or r.cert_chain_bloat_risk
+            for r in results
+        )
+    threshold_rank = _PROBE_SEVERITY_RANK[ProbeSeverity(normalized)]
+    return any(_PROBE_SEVERITY_RANK[r.severity] >= threshold_rank for r in results)
 
 
 def format_rule_explanation(rule_id: str) -> str | None:
