@@ -10,23 +10,24 @@ PQGuard inventories quantum-vulnerable primitives across source repositories, ve
 
 ## Architecture
 
-See [docs/architecture.md](docs/architecture.md) for file-by-file internals and [ROADMAP.md](ROADMAP.md) for the release roadmap (`v0.4.0` shipped, `v0.5.0` next).
+See [docs/architecture.md](docs/architecture.md) for file-by-file internals and [ROADMAP.md](ROADMAP.md) for the release roadmap (`v0.6.0` shipped, `v0.7.0` next).
 
 ```mermaid
 flowchart LR
-    CLI["cli.py"] --> Scan["scanner.py (8 languages + configs)"]
+    CLI["cli.py"] --> Scan["scanner.py (8 languages, certs, OCI, configs)"]
     CLI --> Probe["prober.py (TLS, SSH, STARTTLS, PCAP, Nmap)"]
     CLI --> Mig["migrator.py (diffs + wire warnings)"]
     CLI --> Dash["dashboard.py (HTTP UI + HTML report)"]
     Scan --> Pol["policy.py (.pqcignore, baseline, Rego)"]
     Scan --> CBOM["cbom.py (HNDL score, CycloneDX 1.6/1.7)"]
-    Probe --> SARIF["sarif.py (SARIF v2.1.0)"]
+    Scan --> SARIF["sarif.py (SARIF v2.1.0)"]
+    Probe --> SARIF
 ```
 
 | Module | Source | Role | Output |
 |:--- |:--- |:--- |:--- |
-| `scanner` | `src/pqguard/scanner.py`, `cbom.py`, `rules.py`, `policy.py` | Scans Python, C/C++, Rust, Go, JS/TS, Java (KEM/KDF/BouncyCastle), manifests, and IaC TLS configs with HNDL scoring and OPA/Rego policy export. | CycloneDX 1.6/1.7 CBOM, Rego |
-| `prober` | `src/pqguard/prober.py`, `sarif.py` | Probes TLS 1.3 (MTU/HRR and >10 KB cert-chain checks), SSH, STARTTLS, passive PCAP/PCAPNG captures, and Nmap XML targets. | SARIF v2.1.0 JSON |
+| `scanner` | `src/pqguard/scanner.py`, `cbom.py`, `rules.py`, `policy.py`, `sarif.py` | Scans Python, C/C++, Rust, Go, JS/TS, Java, X.509/PKCS#12 certs, `sshd_config`/`java.security`, Docker/OCI layers, manifests, and IaC TLS configs with HNDL scoring and OPA/Rego policy export. | CycloneDX 1.6/1.7 CBOM, SARIF v2.1.0, Rego |
+| `prober` | `src/pqguard/prober.py`, `sarif.py` | Probes TLS 1.3 (MTU/HRR, live `get_verified_chain()` cert-chain sizing), SSH, STARTTLS, passive TLS/SSH PCAP/PCAPNG captures, and Nmap XML targets. | SARIF v2.1.0 JSON |
 | `migrator` | `src/pqguard/migrator.py` | Plans and applies `direct` or `crypto-agile` patches with `UNKNOWN` abstention, reversible `--verify` rollback, and ABI/buffer warnings. | Unified diff / JSON plan |
 | `dashboard` | `src/pqguard/dashboard.py`, `cli.py` | Aggregates CBOM, probe, and migration data into an HTTP REST API (history, owners, burndown) and HTML report. | Live web UI / REST / HTML |
 
@@ -47,12 +48,14 @@ pytest
 
 ## CLI Quickstart
 
-### Scan source code (CycloneDX 1.6 / 1.7 CBOM and OPA/Rego)
+### Scan source code, certificates, configs, and container layers (CBOM, SARIF, Rego)
 
 ```bash
 pqguard scan tests/fixtures/ --format cbom -o cbom.json
 pqguard scan tests/fixtures/ --cdx-version 1.7 -o cbom17.json
+pqguard scan tests/fixtures/ --format sarif -o scan.sarif
 pqguard scan tests/fixtures/ --format rego -o policy.rego
+pqguard scan ./image.tar --format sarif --fail-on high
 ```
 
 Weight HNDL risk scores by exposure and data lifetime, filter known findings, or enforce CI thresholds:
