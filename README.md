@@ -12,9 +12,9 @@ PQGuard inventories quantum-vulnerable primitives across source repositories, ve
 
 | Module | Source | Role | Output |
 |:--- |:--- |:--- |:--- |
-| `scanner` | `src/pqguard/scanner.py`, `cbom.py`, `rules.py`, `policy.py` | Scans Python (`ast`), C/C++/Rust (`tree-sitter`), manifests, and IaC TLS configs for classical, broken/draft PQC, and unresolved crypto calls. | CycloneDX 1.6 CBOM JSON |
-| `prober` | `src/pqguard/prober.py`, `sarif.py` | Probes live TLS 1.3 (including MTU/HRR checks), SSH, and SMTP/IMAP STARTTLS endpoints and separates supported, negotiated, fallback, and inconclusive states. | SARIF v2.1.0 JSON |
-| `migrator` | `src/pqguard/migrator.py` | Plans and formats dry-run or `--apply` patches targeting `ML-KEM-768`, `ML-DSA-65`, `liboqs`, and `SHA-256` with ABI warnings. | Unified diff / JSON plan |
+| `scanner` | `src/pqguard/scanner.py`, `cbom.py`, `rules.py`, `policy.py` | Scans Python, C/C++, Rust, Go, JS/TS, Java (KEM/KDF/BouncyCastle), manifests, and IaC TLS configs with HNDL scoring and OPA/Rego policy export. | CycloneDX 1.6/1.7 CBOM, Rego |
+| `prober` | `src/pqguard/prober.py`, `sarif.py` | Probes TLS 1.3 (MTU/HRR and >10 KB cert-chain checks), SSH, STARTTLS, passive PCAP/PCAPNG captures, and Nmap XML targets. | SARIF v2.1.0 JSON |
+| `migrator` | `src/pqguard/migrator.py` | Plans and formats dry-run or `--apply` patches targeting `ML-KEM-768`, `ML-DSA-65`, `liboqs`, and `SHA-256` with ABI, buffer, and `HashML-DSA` warnings. | Unified diff / JSON plan |
 | `dashboard` | `src/pqguard/dashboard.py`, `cli.py` | Aggregates CBOM, TLS probe, Quantum Risk Score, and migration diffs into a local HTTP server or static HTML file. | Live web UI / HTML report |
 
 ## Installation
@@ -34,24 +34,28 @@ pytest
 
 ## CLI Quickstart
 
-### Scan source code (CycloneDX 1.6 CBOM)
+### Scan source code (CycloneDX 1.6 / 1.7 CBOM and OPA/Rego)
 
 ```bash
 pqguard scan tests/fixtures/ --format cbom -o cbom.json
+pqguard scan tests/fixtures/ --cdx-version 1.7 -o cbom17.json
+pqguard scan tests/fixtures/ --format rego -o policy.rego
 ```
 
-Filter known findings or enforce CI thresholds with `.pqcignore`, `--baseline`, and `--fail-on`:
+Weight HNDL risk scores by exposure and data lifetime, filter known findings, or enforce CI thresholds:
 
 ```bash
-pqguard scan . --baseline cbom-baseline.json --fail-on high
+pqguard scan . --exposure public --data-lifetime-years 15 --baseline cbom-baseline.json --fail-on high
 ```
 
-### Probe live TLS, SSH, and STARTTLS endpoints (SARIF v2.1.0)
+### Probe live endpoints, passive PCAPs, and Nmap XML scans (SARIF v2.1.0)
 
 ```bash
-pqguard probe pq.cloudflareresearch.com:443 --format sarif -o probe.sarif
+pqguard probe pq.cloudflareresearch.com:443 --cert-sig-alg ML-DSA-65 --format sarif -o probe.sarif
 pqguard probe example.com:22 --protocol ssh
 pqguard probe mail.example.com:587 --protocol starttls --starttls-mode smtp
+pqguard probe --pcap capture.pcapng -o pcap.sarif
+pqguard probe --nmap scan.xml -o nmap.sarif
 ```
 
 ### Explain rule IDs and PQC wire sizes
@@ -59,6 +63,7 @@ pqguard probe mail.example.com:587 --protocol starttls --starttls-mode smtp
 ```bash
 pqguard explain RSA
 pqguard explain PQG-TLS-001
+pqguard explain PQG-TLS-005
 ```
 
 ### Generate PQC migration diffs (Unified diff / JSON)
