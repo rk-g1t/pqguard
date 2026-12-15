@@ -1,6 +1,15 @@
 import ast
+from collections.abc import Callable
+import io
+import json
 from pathlib import Path
 import re
+import tarfile
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
+from cryptography.hazmat.primitives.serialization import pkcs12
 
 import tree_sitter
 import tree_sitter_c
@@ -1283,6 +1292,23 @@ _MANIFEST_FILENAMES: set[str] = {
 }
 _TLS_CONFIG_EXTENSIONS: set[str] = {".tf", ".tfvars", ".conf", ".nginx"}
 _TLS_YAML_EXTENSIONS: set[str] = {".yml", ".yaml"}
+_SSH_CONFIG_NAMES: set[str] = {"sshd_config", "ssh_config"}
+_JAVA_SECURITY_NAME = "java.security"
+_PEM_CERT_EXTENSIONS: set[str] = {".pem", ".crt"}
+_DER_CERT_EXTENSIONS: set[str] = {".der", ".cer"}
+_PKCS12_EXTENSIONS: set[str] = {".p12", ".pfx"}
+_ARCHIVE_SUFFIXES: tuple[str, ...] = (".tar", ".tar.gz", ".tgz")
+_MAX_ARCHIVE_MEMBER_BYTES = 10 * 1024 * 1024
+_PEM_BLOCK_RE = re.compile(
+    rb"-----BEGIN ([A-Z0-9 ]+)-----\r?\n.*?-----END \1-----",
+    re.DOTALL,
+)
+_SSH_DIRECTIVE_HINTS = (
+    "kexalgorithms",
+    "hostkeyalgorithms",
+    "pubkeyacceptedalgorithms",
+    "pubkeyacceptedkeytypes",
+)
 
 _PYTHON_CLASSICAL_DEPS: set[str] = {
     "rsa",
@@ -1319,12 +1345,36 @@ _LEGACY_ELB_POLICY_RE = re.compile(
 _ECDH_CURVE_RE = re.compile(r"\b(?:ssl_ecdh_curve|ecdh_curve)\b", re.IGNORECASE)
 
 
+def _is_archive_name(name: str) -> bool:
+    return name.lower().endswith(_ARCHIVE_SUFFIXES)
+
+
 def _is_config_target(file_path: Path) -> bool:
     name = file_path.name.lower()
     suffix = file_path.suffix.lower()
     return (
         name in _MANIFEST_FILENAMES
         or (name.startswith("requirements") and suffix == ".txt")
+        or name in _SSH_CONFIG_NAMES
+        or name == _JAVA_SECURITY_NAME
+        or suffix in _TLS_CONFIG_EXTENSIONS
+        or suffix in _TLS_YAML_EXTENSIONS
+    )
+
+
+def _is_scannable_name(file_name: str) -> bool:
+    lower = file_name.lower()
+    suffix = Path(lower).suffix
+    return (
+        suffix in _EXTENSION_LANGUAGE
+        or suffix in _PEM_CERT_EXTENSIONS
+        or suffix in _DER_CERT_EXTENSIONS
+        or suffix in _PKCS12_EXTENSIONS
+        or _is_archive_name(lower)
+        or lower in _MANIFEST_FILENAMES
+        or (lower.startswith("requirements") and suffix == ".txt")
+        or lower in _SSH_CONFIG_NAMES
+        or lower == _JAVA_SECURITY_NAME
         or suffix in _TLS_CONFIG_EXTENSIONS
         or suffix in _TLS_YAML_EXTENSIONS
     )
@@ -1436,35 +1486,340 @@ def _scan_tls_config_lines(display_path: str, lines: list[str], *, yaml_mode: bo
     return findings
 
 
-def _scan_config_file(file_path: Path) -> list[CryptoFinding]:
-    display_path = file_path.as_posix()
-    lines = file_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    name = file_path.name.lower()
-    suffix = file_path.suffix.lower()
+def _inspect_x509_cert(
+    display_path: str, line_number: int, cert: x509.Certificate
+) -> list[CryptoFinding]:
+    findings: list[CryptoFinding] = []
+    pub = cert.public_key()
+    if isinstance(pub, rsa.RSAPublicKey):
+        findings.append(
+            _make_finding(display_path, line_number, Language.CONFIG, "RSA", f"x509:RSA-{pub.key_size}")
+        )
+    elif isinstance(pub, ec.EllipticCurvePublicKey):
+        findings.append(
+            _make_finding(display_path, line_number, Language.CONFIG, "ECDSA", f"x509:ECDSA-{pub.curve.name}")
+        )
+    elif isinstance(pub, dsa.DSAPublicKey):
+        findings.append(
+            _make_finding(display_path, line_number, Language.CONFIG, "DSA", f"x509:DSA-{pub.key_size}")
+        )
+    elif isinstance(pub, ed25519.Ed25519PublicKey):
+        findings.append(
+            _make_finding(display_path, line_number, Language.CONFIG, "ECDSA", "x509:Ed25519")
+        )
+    elif isinstance(pub, ed448.Ed448PublicKey):
+        findings.append(
+            _make_finding(display_path, line_number, Language.CONFIG, "ECDSA", "x509:Ed448")
+        )
+
+    sig_hash = cert.signature_hash_algorithm
+    if isinstance(sig_hash, hashes.MD5):
+        findings.append(_make_finding(display_path, line_number, Language.CONFIG, "MD5", "x509:sig-md5"))
+    elif isinstance(sig_hash, hashes.SHA1):
+        findings.append(_make_finding(display_path, line_number, Language.CONFIG, "SHA-1", "x509:sig-sha1"))
+    return findings
+
+
+def _scan_der_bytes(display_path: str, raw_bytes: bytes) -> list[CryptoFinding]:
+    if raw_bytes.lstrip().startswith(b"-----BEGIN "):
+        return _scan_pem_bytes(display_path, raw_bytes)
+    try:
+        cert = x509.load_der_x509_certificate(raw_bytes)
+    except ValueError:
+        return []
+    return _inspect_x509_cert(display_path, 1, cert)
+
+
+def _scan_pem_bytes(display_path: str, raw_bytes: bytes) -> list[CryptoFinding]:
+    if b"-----BEGIN " not in raw_bytes and raw_bytes.startswith(b"\x30"):
+        return _scan_der_bytes(display_path, raw_bytes)
+    findings: list[CryptoFinding] = []
+    priv_key_labels = {
+        b"RSA PRIVATE KEY": "RSA",
+        b"EC PRIVATE KEY": "ECDSA",
+        b"DSA PRIVATE KEY": "DSA",
+    }
+    for match in _PEM_BLOCK_RE.finditer(raw_bytes):
+        label = match.group(1)
+        line_number = raw_bytes[: match.start()].count(b"\n") + 1
+        if label == b"CERTIFICATE":
+            try:
+                cert = x509.load_pem_x509_certificate(match.group(0))
+            except ValueError:
+                continue
+            findings.extend(_inspect_x509_cert(display_path, line_number, cert))
+        elif label in priv_key_labels:
+            alg = priv_key_labels[label]
+            findings.append(
+                _make_finding(
+                    display_path,
+                    line_number,
+                    Language.CONFIG,
+                    alg,
+                    f"pem:{label.decode('ascii').replace(' ', '_')}",
+                )
+            )
+    return _deduplicate(findings)
+
+
+def _scan_pkcs12_bytes(display_path: str, raw_bytes: bytes) -> list[CryptoFinding]:
+    try:
+        _, primary_cert, extra_certs = pkcs12.load_key_and_certificates(raw_bytes, password=None)
+    except ValueError:
+        return [
+            _make_finding(
+                display_path,
+                1,
+                Language.CONFIG,
+                "UNRESOLVED_CRYPTO",
+                "pkcs12:encrypted",
+            )
+        ]
+    findings: list[CryptoFinding] = []
+    for cert in [primary_cert, *(extra_certs or [])]:
+        if cert is not None:
+            findings.extend(_inspect_x509_cert(display_path, 1, cert))
+    return _deduplicate(findings)
+
+
+def _scan_ssh_config_lines(display_path: str, lines: list[str]) -> list[CryptoFinding]:
+    findings: list[CryptoFinding] = []
+    for idx, raw in enumerate(lines, start=1):
+        code = raw.split("#", 1)[0].strip()
+        if not code:
+            continue
+        parts = code.split(None, 1)
+        if len(parts) < 2:
+            continue
+        directive = parts[0].lower()
+        items = [tok.strip().lower() for tok in parts[1].lstrip("+-^").split(",") if tok.strip()]
+        if not items:
+            continue
+
+        if directive == "kexalgorithms":
+            if any("sha1" in item for item in items):
+                findings.append(_make_finding(display_path, idx, Language.CONFIG, "SHA-1", code))
+            if not any("mlkem" in item or "sntrup761" in item for item in items):
+                alg = "DH" if all("diffie-hellman" in item for item in items) else "ECDH"
+                findings.append(_make_finding(display_path, idx, Language.CONFIG, alg, code))
+        elif directive in {"hostkeyalgorithms", "pubkeyacceptedalgorithms", "pubkeyacceptedkeytypes"}:
+            if not any("mldsa" in item or "slhdsa" in item for item in items):
+                if any("ssh-dss" in item for item in items):
+                    findings.append(_make_finding(display_path, idx, Language.CONFIG, "DSA", code))
+                if any("rsa" in item for item in items):
+                    findings.append(_make_finding(display_path, idx, Language.CONFIG, "RSA", code))
+                elif any("ecdsa" in item or "ed25519" in item or "ed448" in item for item in items):
+                    findings.append(_make_finding(display_path, idx, Language.CONFIG, "ECDSA", code))
+        elif directive == "macs":
+            if any("hmac-md5" in item for item in items):
+                findings.append(_make_finding(display_path, idx, Language.CONFIG, "MD5", code))
+            if any("hmac-sha1" in item for item in items):
+                findings.append(_make_finding(display_path, idx, Language.CONFIG, "SHA-1", code))
+    return _deduplicate(findings)
+
+
+def _iter_java_properties(lines: list[str]) -> list[tuple[int, str, str]]:
+    props: list[tuple[int, str, str]] = []
+    idx = 0
+    while idx < len(lines):
+        start_line = idx + 1
+        raw = lines[idx].strip()
+        idx += 1
+        if not raw or raw.startswith(("#", "!")):
+            continue
+        buf = raw
+        while buf.endswith("\\") and idx < len(lines):
+            buf = buf[:-1] + lines[idx].strip()
+            idx += 1
+        if "=" not in buf:
+            continue
+        key, value = buf.split("=", 1)
+        props.append((start_line, key.strip().lower(), value.strip()))
+    return props
+
+
+def _scan_java_security_lines(display_path: str, lines: list[str]) -> list[CryptoFinding]:
+    findings: list[CryptoFinding] = []
+    for line_num, key, value in _iter_java_properties(lines):
+        tokens = {tok.strip().upper() for tok in value.split(",") if tok.strip()}
+        if key == "jdk.tls.namedgroups":
+            lower_val = value.lower()
+            if "mlkem" not in lower_val and "kyber" not in lower_val:
+                findings.append(
+                    _make_finding(display_path, line_num, Language.CONFIG, "LEGACY_TLS_POLICY", f"{key}={value}")
+                )
+        elif key == "jdk.tls.disabledalgorithms":
+            if not {"TLSV1", "TLSV1.1"}.issubset(tokens):
+                findings.append(
+                    _make_finding(display_path, line_num, Language.CONFIG, "LEGACY_TLS_POLICY", f"{key}={value}")
+                )
+        elif key == "jdk.certpath.disabledalgorithms":
+            if "MD5" not in tokens:
+                findings.append(
+                    _make_finding(display_path, line_num, Language.CONFIG, "MD5", f"{key}={value}")
+                )
+    return _deduplicate(findings)
+
+
+def _scan_config_bytes(display_path: str, file_name: str, raw_bytes: bytes) -> list[CryptoFinding]:
+    lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
+    name = file_name.lower()
+    suffix = Path(name).suffix
     if name in _MANIFEST_FILENAMES or (name.startswith("requirements") and suffix == ".txt"):
         return _scan_manifest_lines(display_path, name, lines)
+    if name in _SSH_CONFIG_NAMES:
+        return _scan_ssh_config_lines(display_path, lines)
+    if name == _JAVA_SECURITY_NAME:
+        return _scan_java_security_lines(display_path, lines)
     if suffix in _TLS_CONFIG_EXTENSIONS:
+        if any(hint in raw_bytes.lower() for hint in tuple(h.encode("ascii") for h in _SSH_DIRECTIVE_HINTS)):
+            return _scan_ssh_config_lines(display_path, lines)
         return _scan_tls_config_lines(display_path, lines, yaml_mode=False)
     if suffix in _TLS_YAML_EXTENSIONS:
         return _scan_tls_config_lines(display_path, lines, yaml_mode=True)
     return []
 
 
-def scan_file(path: str | Path) -> list[CryptoFinding]:
-    file_path = Path(path)
-    if not file_path.is_file():
+def _read_tar_member_bytes(tf: tarfile.TarFile, member: tarfile.TarInfo) -> bytes | None:
+    if not member.isfile() or member.size > _MAX_ARCHIVE_MEMBER_BYTES:
+        return None
+    handle = tf.extractfile(member)
+    if handle is None:
+        return None
+    with handle:
+        return handle.read(_MAX_ARCHIVE_MEMBER_BYTES + 1)[:_MAX_ARCHIVE_MEMBER_BYTES]
+
+
+def _scan_tar_layer(archive_display: str, layer_label: str, layer_bytes: bytes) -> list[CryptoFinding]:
+    findings: list[CryptoFinding] = []
+    try:
+        with tarfile.open(fileobj=io.BytesIO(layer_bytes), mode="r:*") as layer_tf:
+            for member in layer_tf.getmembers():
+                clean_name = member.name.lstrip("./")
+                base_name = Path(clean_name).name
+                if base_name.startswith(".wh.") or not _is_scannable_name(base_name):
+                    continue
+                if _is_archive_name(base_name):
+                    continue
+                member_bytes = _read_tar_member_bytes(layer_tf, member)
+                if member_bytes is None:
+                    continue
+                virtual_path = (
+                    f"{archive_display}!{layer_label}:{clean_name}"
+                    if layer_label
+                    else f"{archive_display}!{clean_name}"
+                )
+                findings.extend(_scan_bytes_for_name(virtual_path, base_name, member_bytes))
+    except (tarfile.TarError, OSError):
         return []
-    language = _EXTENSION_LANGUAGE.get(file_path.suffix.lower())
-    if language is None:
-        if _is_config_target(file_path):
-            return _scan_config_file(file_path)
+    return findings
+
+
+def _scan_oci_index(
+    display_root: str, read_rel_bytes: Callable[[str], bytes | None]
+) -> list[CryptoFinding]:
+    index_bytes = read_rel_bytes("index.json")
+    if not index_bytes:
+        return []
+    try:
+        index_doc = json.loads(index_bytes.decode("utf-8", errors="replace"))
+    except json.JSONDecodeError:
         return []
 
-    raw_bytes = file_path.read_bytes()
-    display_path = file_path.as_posix()
+    findings: list[CryptoFinding] = []
+    for desc in index_doc.get("manifests", []) if isinstance(index_doc, dict) else []:
+        digest = str(desc.get("digest", ""))
+        if not digest.startswith("sha256:"):
+            continue
+        manifest_bytes = read_rel_bytes(f"blobs/sha256/{digest.split(':', 1)[1]}")
+        if not manifest_bytes:
+            continue
+        try:
+            manifest_doc = json.loads(manifest_bytes.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError:
+            continue
+        for layer in manifest_doc.get("layers", []) if isinstance(manifest_doc, dict) else []:
+            l_digest = str(layer.get("digest", ""))
+            if not l_digest.startswith("sha256:"):
+                continue
+            l_hex = l_digest.split(":", 1)[1]
+            layer_bytes = read_rel_bytes(f"blobs/sha256/{l_hex}")
+            if layer_bytes:
+                findings.extend(_scan_tar_layer(display_root, l_hex[:12], layer_bytes))
+    return findings
+
+
+def _scan_tar_archive(display_path: str, raw_bytes: bytes) -> list[CryptoFinding]:
+    try:
+        with tarfile.open(fileobj=io.BytesIO(raw_bytes), mode="r:*") as tf:
+            members_by_name = {m.name.lstrip("./"): m for m in tf.getmembers() if m.isfile()}
+
+            manifest_member = members_by_name.get("manifest.json")
+            if manifest_member is not None:
+                manifest_bytes = _read_tar_member_bytes(tf, manifest_member)
+                if manifest_bytes:
+                    try:
+                        entries = json.loads(manifest_bytes.decode("utf-8", errors="replace"))
+                    except json.JSONDecodeError:
+                        entries = []
+                    if isinstance(entries, list):
+                        findings: list[CryptoFinding] = []
+                        for entry in entries:
+                            for layer_path in entry.get("Layers", []) if isinstance(entry, dict) else []:
+                                clean_layer = str(layer_path).lstrip("./")
+                                layer_member = members_by_name.get(clean_layer)
+                                if layer_member is None:
+                                    continue
+                                layer_bytes = _read_tar_member_bytes(tf, layer_member)
+                                if layer_bytes:
+                                    findings.extend(_scan_tar_layer(display_path, clean_layer, layer_bytes))
+                        if findings:
+                            return findings
+
+            if "index.json" in members_by_name:
+                def _read_member(rel: str) -> bytes | None:
+                    member = members_by_name.get(rel)
+                    return _read_tar_member_bytes(tf, member) if member is not None else None
+
+                return _scan_oci_index(display_path, _read_member)
+    except (tarfile.TarError, OSError):
+        return []
+
+    return _scan_tar_layer(display_path, "", raw_bytes)
+
+
+def _scan_oci_directory(root: Path) -> list[CryptoFinding]:
+    def _read_disk(rel: str) -> bytes | None:
+        target = root / rel
+        return target.read_bytes() if target.is_file() else None
+
+    return _scan_oci_index(root.as_posix(), _read_disk)
+
+
+def _scan_bytes_for_name(display_path: str, file_name: str, raw_bytes: bytes) -> list[CryptoFinding]:
+    lower = file_name.lower()
+    suffix = Path(lower).suffix
+    language = _EXTENSION_LANGUAGE.get(suffix)
     if language == Language.PYTHON:
         return _scan_python(display_path, raw_bytes.decode("utf-8", errors="replace"))
-    return _scan_tree_sitter(display_path, raw_bytes, language)
+    if language is not None:
+        return _scan_tree_sitter(display_path, raw_bytes, language)
+    if suffix in _PEM_CERT_EXTENSIONS:
+        return _scan_pem_bytes(display_path, raw_bytes)
+    if suffix in _DER_CERT_EXTENSIONS:
+        return _scan_der_bytes(display_path, raw_bytes)
+    if suffix in _PKCS12_EXTENSIONS:
+        return _scan_pkcs12_bytes(display_path, raw_bytes)
+    if _is_archive_name(lower):
+        return _scan_tar_archive(display_path, raw_bytes)
+    return _scan_config_bytes(display_path, file_name, raw_bytes)
+
+
+def scan_file(path: str | Path) -> list[CryptoFinding]:
+    file_path = Path(path)
+    if not file_path.is_file() or not _is_scannable_name(file_path.name):
+        return []
+    return _scan_bytes_for_name(file_path.as_posix(), file_path.name, file_path.read_bytes())
 
 
 def scan_path(
@@ -1480,13 +1835,15 @@ def scan_path(
 
     if root.is_file():
         findings = scan_file(root)
+    elif (root / "oci-layout").is_file() and (root / "index.json").is_file():
+        findings = _scan_oci_directory(root)
     else:
         findings = []
-        for file_path in sorted(root.rglob("*")):
-            if file_path.is_file() and (
-                file_path.suffix.lower() in _EXTENSION_LANGUAGE or _is_config_target(file_path)
-            ):
-                findings.extend(scan_file(file_path))
+        for entry in sorted(root.rglob("*")):
+            if entry.is_dir() and (entry / "oci-layout").is_file() and (entry / "index.json").is_file():
+                findings.extend(_scan_oci_directory(entry))
+            elif entry.is_file() and _is_scannable_name(entry.name):
+                findings.extend(scan_file(entry))
 
     if use_ignore or ignore_file is not None:
         resolved_ignore = find_ignore_file(root, explicit_ignore=ignore_file)

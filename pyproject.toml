@@ -8,6 +8,7 @@ version = "0.5.0"
 description = "Multi-language PQC static AST scanner and TLS fallback prober"
 requires-python = ">=3.10"
 dependencies = [
+    "cryptography>=42.0",
     "cyclonedx-python-lib>=11.0",
     "tree-sitter>=0.25",
     "tree-sitter-c>=0.24",
