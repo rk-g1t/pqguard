@@ -21,6 +21,8 @@ def build_dashboard_summary(
     hosts: list[str] | None = None,
     *,
     timeout: float = 5.0,
+    service: str = "default",
+    owner: str = "unassigned",
 ) -> DashboardSummary:
     target = Path(target_path)
     findings = scan_path(target)
@@ -55,6 +57,8 @@ def build_dashboard_summary(
         cbom_report=cbom_report,
         sarif_report=sarif_report,
         migration_plan=migration_plan,
+        service=service,
+        owner=owner,
     )
 
 
@@ -78,6 +82,8 @@ def summary_to_dict(summary: DashboardSummary) -> dict[str, Any]:
         "version": __version__,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "target_path": summary.target_path,
+        "service": summary.service,
+        "owner": summary.owner,
         "probed_hosts": list(summary.probed_hosts),
         "quantum_risk_score": summary.quantum_risk_score,
         "total_findings": summary.total_findings,
@@ -136,6 +142,121 @@ def write_html_report(summary: DashboardSummary, output_path: str | Path) -> Pat
     return dest
 
 
+def _snapshot_from_summary(summary: DashboardSummary, seq_id: int) -> dict[str, Any]:
+    return {
+        "id": seq_id,
+        "recorded_at": datetime.now(timezone.utc).isoformat(),
+        "service": summary.service,
+        "owner": summary.owner,
+        "target_path": summary.target_path,
+        "quantum_risk_score": summary.quantum_risk_score,
+        "total_findings": summary.total_findings,
+        "high_risk_count": summary.high_risk_count,
+        "tls_hybrid_count": summary.tls_hybrid_count,
+        "patchable_count": summary.patchable_count,
+        "probed_hosts": list(summary.probed_hosts),
+    }
+
+
+def _load_history_file(history_path: Path | None) -> list[dict[str, Any]]:
+    if history_path is None or not history_path.is_file():
+        return []
+    raw = json.loads(history_path.read_text(encoding="utf-8"))
+    return raw if isinstance(raw, list) else []
+
+
+def _save_history_file(history_path: Path | None, history: list[dict[str, Any]]) -> None:
+    if history_path is None:
+        return
+    history_path.parent.mkdir(parents=True, exist_ok=True)
+    history_path.write_text(json.dumps(history, indent=2), encoding="utf-8")
+
+
+def compute_burndown(
+    history: list[dict[str, Any]], *, service: str | None = None
+) -> dict[str, Any]:
+    filtered = [
+        item for item in history if not service or item.get("service") == service
+    ]
+    if not filtered:
+        return {
+            "service": service,
+            "snapshot_count": 0,
+            "initial_findings": 0,
+            "current_findings": 0,
+            "findings_delta": 0,
+            "initial_risk_score": 0.0,
+            "current_risk_score": 0.0,
+            "risk_delta": 0.0,
+            "percent_reduced": 0.0,
+            "series": [],
+        }
+
+    first = filtered[0]
+    last = filtered[-1]
+    initial_findings = int(first.get("total_findings", 0))
+    current_findings = int(last.get("total_findings", 0))
+    findings_delta = current_findings - initial_findings
+    initial_risk = float(first.get("quantum_risk_score", 0.0))
+    current_risk = float(last.get("quantum_risk_score", 0.0))
+    percent_reduced = (
+        round(((initial_findings - current_findings) / initial_findings) * 100.0, 2)
+        if initial_findings > 0
+        else 0.0
+    )
+
+    return {
+        "service": service,
+        "snapshot_count": len(filtered),
+        "initial_findings": initial_findings,
+        "current_findings": current_findings,
+        "findings_delta": findings_delta,
+        "initial_risk_score": initial_risk,
+        "current_risk_score": current_risk,
+        "risk_delta": round(current_risk - initial_risk, 2),
+        "percent_reduced": percent_reduced,
+        "series": [
+            {
+                "id": item.get("id"),
+                "recorded_at": item.get("recorded_at"),
+                "service": item.get("service"),
+                "owner": item.get("owner"),
+                "total_findings": item.get("total_findings"),
+                "quantum_risk_score": item.get("quantum_risk_score"),
+                "tls_hybrid_count": item.get("tls_hybrid_count"),
+            }
+            for item in filtered
+        ],
+    }
+
+
+def _summarize_owners(
+    history: list[dict[str, Any]], summary: DashboardSummary
+) -> list[dict[str, Any]]:
+    grouped: dict[tuple[str, str], dict[str, Any]] = {}
+    for snap in history:
+        key = (str(snap.get("service", "default")), str(snap.get("owner", "unassigned")))
+        grouped[key] = {
+            "service": key[0],
+            "owner": key[1],
+            "total_findings": snap.get("total_findings", 0),
+            "quantum_risk_score": snap.get("quantum_risk_score", 0.0),
+            "tls_hybrid_count": snap.get("tls_hybrid_count", 0),
+            "last_seen": snap.get("recorded_at"),
+        }
+    current_key = (summary.service, summary.owner)
+    if current_key not in grouped:
+        grouped[current_key] = {
+            "service": summary.service,
+            "owner": summary.owner,
+            "total_findings": summary.total_findings,
+            "quantum_risk_score": summary.quantum_risk_score,
+            "tls_hybrid_count": summary.tls_hybrid_count,
+            "last_seen": datetime.now(timezone.utc).isoformat(),
+        }
+    return list(grouped.values())
+
+
 class _DashboardHandler(BaseHTTPRequestHandler):
     def __init__(
         self,
@@ -162,8 +283,35 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_json(self, status: HTTPStatus, payload: dict[str, Any]) -> None:
+        self._send_bytes(
+            status,
+            "application/json; charset=utf-8",
+            json.dumps(payload, indent=2).encode("utf-8"),
+        )
+
+    def _read_json_body(self) -> dict[str, Any] | None:
+        raw_len = self.headers.get("Content-Length", "0")
+        length = int(raw_len) if raw_len.isdigit() else 0
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(length)
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
+
+    def _record_current_snapshot(self) -> dict[str, Any]:
+        history: list[dict[str, Any]] = self._state["history"]
+        snap = _snapshot_from_summary(self._state["summary"], len(history) + 1)
+        history.append(snap)
+        _save_history_file(self._state.get("history_path"), history)
+        return snap
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
+        query = parse_qs(parsed.query)
         if parsed.path == "/":
             html_bytes = render_dashboard_html(
                 self._state["summary"], live_mode=True
@@ -172,15 +320,36 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/summary":
-            query = parse_qs(parsed.query)
             if query.get("refresh") == ["1"] and self._refresh_callback is not None:
                 self._state["summary"] = self._refresh_callback()
-            json_bytes = json.dumps(
-                summary_to_dict(self._state["summary"]), indent=2
-            ).encode("utf-8")
-            self._send_bytes(
-                HTTPStatus.OK, "application/json; charset=utf-8", json_bytes
+                self._record_current_snapshot()
+            self._send_json(HTTPStatus.OK, summary_to_dict(self._state["summary"]))
+            return
+
+        if parsed.path == "/api/history":
+            svc_filter = query.get("service", [None])[0]
+            owner_filter = query.get("owner", [None])[0]
+            snapshots = [
+                snap
+                for snap in self._state["history"]
+                if (not svc_filter or snap.get("service") == svc_filter)
+                and (not owner_filter or snap.get("owner") == owner_filter)
+            ]
+            self._send_json(
+                HTTPStatus.OK, {"count": len(snapshots), "snapshots": snapshots}
             )
+            return
+
+        if parsed.path == "/api/burndown":
+            svc_filter = query.get("service", [None])[0]
+            self._send_json(
+                HTTPStatus.OK, compute_burndown(self._state["history"], service=svc_filter)
+            )
+            return
+
+        if parsed.path == "/api/owners":
+            owners = _summarize_owners(self._state["history"], self._state["summary"])
+            self._send_json(HTTPStatus.OK, {"owners": owners})
             return
 
         if parsed.path == "/health":
@@ -191,11 +360,39 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             )
             return
 
-        self._send_bytes(
-            HTTPStatus.NOT_FOUND,
-            "application/json; charset=utf-8",
-            b'{"error":"Not found"}',
-        )
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+    def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        body = self._read_json_body()
+        if body is None:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid JSON body"})
+            return
+
+        if parsed.path == "/api/owners":
+            summary: DashboardSummary = self._state["summary"]
+            if "service" in body and str(body["service"]).strip():
+                summary.service = str(body["service"]).strip()
+            if "owner" in body and str(body["owner"]).strip():
+                summary.owner = str(body["owner"]).strip()
+            self._send_json(
+                HTTPStatus.OK, {"service": summary.service, "owner": summary.owner}
+            )
+            return
+
+        if parsed.path == "/api/scans":
+            if self._refresh_callback is not None:
+                self._state["summary"] = self._refresh_callback()
+            summary = self._state["summary"]
+            if "service" in body and str(body["service"]).strip():
+                summary.service = str(body["service"]).strip()
+            if "owner" in body and str(body["owner"]).strip():
+                summary.owner = str(body["owner"]).strip()
+            snap = self._record_current_snapshot()
+            self._send_json(HTTPStatus.CREATED, snap)
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
 
 def create_dashboard_server(
@@ -204,9 +401,19 @@ def create_dashboard_server(
     host: str = "127.0.0.1",
     port: int = 8501,
     refresh_callback: Callable[[], DashboardSummary] | None = None,
+    history_file: str | Path | None = None,
     quiet: bool = False,
 ) -> ThreadingHTTPServer:
-    state: dict[str, Any] = {"summary": summary}
+    history_path = Path(history_file) if history_file is not None else None
+    history = _load_history_file(history_path)
+    if not history:
+        history.append(_snapshot_from_summary(summary, 1))
+        _save_history_file(history_path, history)
+    state: dict[str, Any] = {
+        "summary": summary,
+        "history": history,
+        "history_path": history_path,
+    }
     handler = partial(
         _DashboardHandler,
         state=state,
@@ -222,9 +429,14 @@ def serve_dashboard(
     host: str = "127.0.0.1",
     port: int = 8501,
     refresh_callback: Callable[[], DashboardSummary] | None = None,
+    history_file: str | Path | None = None,
 ) -> None:
     server = create_dashboard_server(
-        summary, host=host, port=port, refresh_callback=refresh_callback
+        summary,
+        host=host,
+        port=port,
+        refresh_callback=refresh_callback,
+        history_file=history_file,
     )
     bound_host, bound_port = server.server_address[:2]
     print(f"PQGuard dashboard running at http://{bound_host}:{bound_port} (Ctrl+C to stop)")

@@ -198,6 +198,21 @@ def _build_parser() -> argparse.ArgumentParser:
         default=5.0,
         help="TLS probe timeout in seconds (default: 5.0).",
     )
+    dashboard_parser.add_argument(
+        "--service",
+        default="default",
+        help="Service name tag for telemetry and ownership tracking (default: default).",
+    )
+    dashboard_parser.add_argument(
+        "--owner",
+        default="unassigned",
+        help="Owner/team tag for telemetry and ownership tracking (default: unassigned).",
+    )
+    dashboard_parser.add_argument(
+        "--history-file",
+        default=None,
+        help="Optional JSON file path to persist scan/probe history snapshots.",
+    )
 
     report_parser = subparsers.add_parser(
         "report",
@@ -216,6 +231,16 @@ def _build_parser() -> argparse.ArgumentParser:
         type=float,
         default=5.0,
         help="TLS probe timeout in seconds (default: 5.0).",
+    )
+    report_parser.add_argument(
+        "--service",
+        default="default",
+        help="Service name tag for report ownership metadata (default: default).",
+    )
+    report_parser.add_argument(
+        "--owner",
+        default="unassigned",
+        help="Owner/team tag for report ownership metadata (default: unassigned).",
     )
     report_parser.add_argument(
         "-o",
@@ -413,7 +438,11 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             summary = build_dashboard_summary(
-                target, hosts=args.hosts, timeout=args.timeout
+                target,
+                hosts=args.hosts,
+                timeout=args.timeout,
+                service=args.service,
+                owner=args.owner,
             )
         except (ValueError, OSError) as exc:
             print(f"Error building dashboard summary: {exc}", file=sys.stderr)
@@ -429,8 +458,13 @@ def main(argv: list[str] | None = None) -> int:
             host=args.bind,
             port=args.port,
             refresh_callback=lambda: build_dashboard_summary(
-                target, hosts=args.hosts, timeout=args.timeout
+                target,
+                hosts=args.hosts,
+                timeout=args.timeout,
+                service=args.service,
+                owner=args.owner,
             ),
+            history_file=args.history_file,
         )
         return 0
 
