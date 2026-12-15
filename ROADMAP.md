@@ -1,8 +1,20 @@
-# PQGuard Post-v0.2.0 Security & Migration Roadmap
+# PQGuard Security and Migration Roadmap
 
-Baseline: `v0.2.0` (`pqguard` CLI, CycloneDX 1.6 CBOM scanner, TLS 1.3 fallback prober with SARIF v2.1.0 output, envelope-aware auto-migrator, and local web dashboard).
+Baseline: `v0.4.0` (`pqguard` CLI, 8-language AST and tree-sitter CBOM scanner, HNDL risk engine, CycloneDX 1.6 and 1.7 CBOM, fail-closed OPA/Rego policy export, active TLS/SSH/STARTTLS and passive PCAP/Nmap probing with >10 KB cert-chain checks, envelope-aware auto-migrator, and local dashboard).
 
 Mission: Help engineering teams discover quantum-vulnerable cryptography across code, configs, and live network endpoints, then migrate to NIST post-quantum standards (FIPS 203 ML-KEM, FIPS 204 ML-DSA, FIPS 205 SLH-DSA) without breaking production middleboxes, exceeding wire budgets, or introducing silent classical fallbacks.
+
+See [docs/architecture.md](docs/architecture.md) for module interactions and file-level diagrams.
+
+## Release Progression
+
+```mermaid
+flowchart LR
+    v02["v0.2.0 (Shipped)<br/>Envelope Classification"] --> v03["v0.3.0 (Shipped)<br/>Precision, CI Gate, MTU/HRR, SSH/STARTTLS"]
+    v03 --> v04["v0.4.0 (Shipped)<br/>HNDL Risk, >10KB Cert Bloat, Go/JS/TS/Java, PCAP/Nmap, CDX 1.7, Rego"]
+    v04 --> v05["v0.5.0 (Next)<br/>Crypto-Agile Wrappers, Post-Apply Test Loop, Dashboard API"]
+    v05 --> v10["v1.0.0 (Target)<br/>Fleet Orchestration, KMS/HSM Drift, MTC Probing"]
+```
 
 ## 1. Competitor & Ecosystem Takeaways
 
@@ -31,37 +43,45 @@ Research across NIST NCCoE, NIST IR 8547 (Oct 2026), CISA, Cloudflare, Meta, AWS
 
 ## 3. Versioned Release Plan
 
-### v0.3.0: Discovery Precision & Network Transport Reality
+### v0.3.0 (Shipped): Discovery Precision & Network Transport Reality
 Goal: Eliminate noisy false positives, detect silent network/middlebox breakage before rollout, and make `pqguard` CI-gate ready.
 
-- **Scanner Precision & CI Gating (`scanner.py`, `cli.py`)**:
-  - Add `.pqcignore` suppression files, baseline diffing (`--baseline`), and CI exit-code gating (`--fail-on critical|high`).
-  - Surface unresolved or dynamic crypto calls as explicit review items instead of silently dropping them.
-  - Detect existing, draft, and broken PQC markers (`ML-KEM`, `ML-DSA`, `SLH-DSA`, `HashML-DSA`, `KyberDraft00`, `SIDH`/`SIKE`) so inventories track both classical debt and partial/deprecated PQC adoption.
-  - Scan dependency manifests (`requirements.txt`, `pyproject.toml`, `Cargo.toml`, `package.json`, `go.mod`) and IaC/proxy TLS configs (Nginx, Envoy, Terraform/AWS ALB TLS policies).
-- **Network Transport & Multi-Protocol Prober (`prober.py`)**:
-  - Separate `Supported`, `Negotiated`, `Classical Fallback`, and `Inconclusive` states so timeouts or middlebox resets are never misreported as "no PQ support".
-  - Measure `ClientHello` byte size and test `HelloRetryRequest` and multi-packet MTU tolerance (>1,440 bytes) to flag middlebox and TFO +1 RTT risks before production rollout.
-  - Add SSH PQC KEX probing (`mlkem768x25519`, `sntrup761`) and SMTP/IMAP STARTTLS probing.
+- **Scanner Precision & CI Gating (`scanner.py`, `policy.py`, `cli.py`)**:
+  - Added `.pqcignore` suppression files, baseline diffing (`--baseline`), and CI exit-code gating (`--fail-on critical|high`).
+  - Surfaced unresolved or dynamic crypto calls (`UNRESOLVED_CRYPTO`) instead of silently dropping them.
+  - Added broken and draft PQC markers (`HashML-DSA`, `KyberDraft`, `SIDH`, `SIKE`).
+  - Added dependency manifest (`requirements.txt`, `pyproject.toml`, `Cargo.toml`, `package.json`, `go.mod`) and IaC/proxy TLS config scans (Nginx, Terraform/AWS ALB policies).
+- **Network Transport & Multi-Protocol Prober (`prober.py`, `sarif.py`)**:
+  - Separated `Negotiated`, `Supported`, `Classical Fallback`, and `Inconclusive` states so timeouts or middlebox resets are never misreported as classical-only.
+  - Measured `ClientHello` byte size and tested `HelloRetryRequest` and multi-packet MTU tolerance (>1,440 bytes).
+  - Added SSH PQC KEX probing (`mlkem768x25519`, `sntrup761`) and SMTP/IMAP STARTTLS probing.
 - **Developer UX & Release Hygiene (`cli.py`, `pyproject.toml`)**:
-  - Add `pqguard explain <RULE_ID>` with byte-size deltas and remediation notes.
-  - Sync `pyproject.toml` package version with git release tags (`0.2.0` -> `0.3.0`).
+  - Added `pqguard explain <RULE_ID>` with byte-size deltas and remediation notes.
 
-### v0.4.0: HNDL Risk Engine, Wire-Budget Analysis & Language Expansion
+### v0.4.0 (Shipped): HNDL Risk Engine, Wire-Budget Analysis & Language Expansion
 Goal: Prioritize what threatens long-lived data first, catch >10 KB certificate/buffer issues early, and expand multi-language AST coverage.
 
-- **HNDL Risk Scoring (`cbom.py`, `rules.py`)**:
-  - Upgrade `compute_quantum_risk_score` from a capped additive sum to a HNDL-weighted model accepting `--exposure` (`public`, `internal`, `airgapped`) and `--data-lifetime-years`.
-- **Certificate Chain & Wire-Budget Analyzer (`prober.py`, `migrator.py`)**:
-  - Estimate TLS certificate chain size under `ML-DSA-44`/`ML-DSA-65` vs. classical ECDSA/RSA and flag >10 KB handshake bloat risks.
-  - Detect pure `ML-DSA` vs. `HashML-DSA` compatibility mismatches and warn on fixed-width DB/JWT/packet buffers in source findings.
-- **Broad Language, Runtime & Passive Traffic Coverage (`scanner.py`, `cbom.py`)**:
-  - Add Go and TypeScript/JavaScript AST/tree-sitter scanning, plus Java `javax.crypto.KEM`/`KDF` and BouncyCastle 1.86+ rules.
-  - Add passive `.pcap`/`.pcapng` handshake inspection and `--nmap` XML target import.
-  - Support CycloneDX 1.7 CBOM output alongside 1.6 and export fail-closed OPA/Rego compliance policies (matching full parametrized names like `ML-KEM-768` and `ML-DSA-65`).
+- **HNDL Risk Scoring (`cbom.py`, `rules.py`, `cli.py`)**:
+  - Upgraded `compute_quantum_risk_score` to a HNDL-weighted model accepting `--exposure` (`public`, `internal`, `airgapped`) and `--data-lifetime-years` with repeat-occurrence decay.
+- **Certificate Chain & Wire-Budget Analyzer (`prober.py`, `sarif.py`, `migrator.py`)**:
+  - Added `estimate_cert_chain_budget` under `ML-DSA-44`/`ML-DSA-65`/`ML-DSA-87` vs. classical ECDSA/RSA and flagged >10 KB handshake bloat risks (`PQG-TLS-005`, `--cert-sig-alg`).
+  - Added pure `ML-DSA` vs. `HashML-DSA` compatibility mismatch detection and fixed-width DB/JWT/packet buffer warnings in source findings.
+- **Broad Language, Runtime & Passive Traffic Coverage (`scanner.py`, `cbom.py`, `policy.py`, `prober.py`)**:
+  - Added Go, JavaScript/TypeScript, and Java tree-sitter scanning, including Java `javax.crypto.KEM`/`KDF` and BouncyCastle 1.86+ rules.
+  - Added passive `.pcap`/`.pcapng` handshake inspection (`--pcap`) and `--nmap` XML target import.
+  - Added CycloneDX 1.7 CBOM output (`--cdx-version 1.7`) alongside 1.6 and fail-closed OPA/Rego policy export (`--format rego`).
 
-### v0.5.0: Crypto-Agile Scaffolding, Verified Migration & Fleet Telemetry
+### v0.5.0 (Next): Crypto-Agile Scaffolding, Verified Migration & Fleet Telemetry
 Goal: Prevent teams from hardcoding a second generation of algorithms and verify every generated patch safely.
+
+```mermaid
+flowchart TD
+    v05in["Scan Findings + Target Repo"] --> ambig{"Call-site intent clear?"}
+    ambig -->|"No"| abst["Abstain as UNKNOWN / manual review"]
+    ambig -->|"Yes"| wrap["Generate Crypto-Agile Wrapper (OpenSSL 3.5+ first, liboqs second)"]
+    wrap --> verify["Post-Apply Verification Loop: re-scan, syntax check, run pytest/tests, redact secrets"]
+    verify --> api["Dashboard REST API: /api/history, owner tags, burndown metrics"]
+```
 
 - **Crypto-Agile Abstraction Mode (`migrator.py`)**:
   - Abstain (`UNKNOWN` / manual-review state) on ambiguous call sites instead of guessing between KEM and signature replacements.
@@ -71,8 +91,16 @@ Goal: Prevent teams from hardcoding a second generation of algorithms and verify
 - **Dashboard API & Ownership Tracking (`dashboard.py`)**:
   - Add JSON REST API endpoints for scan/probe history, service/owner tagging, and migration burndown trends over time.
 
-### v1.0.0: Continuous PQC Governance & Production Readiness
+### v1.0.0 (Target): Continuous PQC Governance & Production Readiness
 Goal: Support enterprise-wide continuous verification ahead of 2027 confidentiality and 2029 authentication regulatory milestones.
+
+```mermaid
+flowchart LR
+    repos["Multi-Repo Scanners"] --> fleet["Fleet Aggregation Hub"]
+    lb["Load Balancers and MTC Endpoints"] --> fleet
+    kms["Cloud KMS / HSM and IaC Drift Auditors"] --> fleet
+    fleet --> prbot["Automated PR Bots and Compliance Dashboards"]
+```
 
 - **Multi-Repo & Fleet Orchestration**: Aggregate CBOMs and network probes across repositories, clusters, and load balancers into unified organizational compliance dashboards and automated PR bots.
 - **KMS, HSM & Root-of-Trust Readiness**: Audit cloud KMS/HSM algorithm capabilities, IaC TLS policy drift, and long-lived firmware/code-signing roots of trust.

@@ -10,6 +10,19 @@ PQGuard inventories quantum-vulnerable primitives across source repositories, ve
 
 ## Architecture
 
+See [docs/architecture.md](docs/architecture.md) for file-by-file internals and [ROADMAP.md](ROADMAP.md) for the release roadmap (`v0.4.0` shipped, `v0.5.0` next).
+
+```mermaid
+flowchart LR
+    CLI["cli.py"] --> Scan["scanner.py (8 languages + configs)"]
+    CLI --> Probe["prober.py (TLS, SSH, STARTTLS, PCAP, Nmap)"]
+    CLI --> Mig["migrator.py (diffs + wire warnings)"]
+    CLI --> Dash["dashboard.py (HTTP UI + HTML report)"]
+    Scan --> Pol["policy.py (.pqcignore, baseline, Rego)"]
+    Scan --> CBOM["cbom.py (HNDL score, CycloneDX 1.6/1.7)"]
+    Probe --> SARIF["sarif.py (SARIF v2.1.0)"]
+```
+
 | Module | Source | Role | Output |
 |:--- |:--- |:--- |:--- |
 | `scanner` | `src/pqguard/scanner.py`, `cbom.py`, `rules.py`, `policy.py` | Scans Python, C/C++, Rust, Go, JS/TS, Java (KEM/KDF/BouncyCastle), manifests, and IaC TLS configs with HNDL scoring and OPA/Rego policy export. | CycloneDX 1.6/1.7 CBOM, Rego |
