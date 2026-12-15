@@ -27,8 +27,8 @@ flowchart LR
 |:--- |:--- |:--- |:--- |
 | `scanner` | `src/pqguard/scanner.py`, `cbom.py`, `rules.py`, `policy.py` | Scans Python, C/C++, Rust, Go, JS/TS, Java (KEM/KDF/BouncyCastle), manifests, and IaC TLS configs with HNDL scoring and OPA/Rego policy export. | CycloneDX 1.6/1.7 CBOM, Rego |
 | `prober` | `src/pqguard/prober.py`, `sarif.py` | Probes TLS 1.3 (MTU/HRR and >10 KB cert-chain checks), SSH, STARTTLS, passive PCAP/PCAPNG captures, and Nmap XML targets. | SARIF v2.1.0 JSON |
-| `migrator` | `src/pqguard/migrator.py` | Plans and formats dry-run or `--apply` patches targeting `ML-KEM-768`, `ML-DSA-65`, `liboqs`, and `SHA-256` with ABI, buffer, and `HashML-DSA` warnings. | Unified diff / JSON plan |
-| `dashboard` | `src/pqguard/dashboard.py`, `cli.py` | Aggregates CBOM, TLS probe, Quantum Risk Score, and migration diffs into a local HTTP server or static HTML file. | Live web UI / HTML report |
+| `migrator` | `src/pqguard/migrator.py` | Plans and applies `direct` or `crypto-agile` patches with `UNKNOWN` abstention, reversible `--verify` rollback, and ABI/buffer warnings. | Unified diff / JSON plan |
+| `dashboard` | `src/pqguard/dashboard.py`, `cli.py` | Aggregates CBOM, probe, and migration data into an HTTP REST API (history, owners, burndown) and HTML report. | Live web UI / REST / HTML |
 
 ## Installation
 
@@ -87,11 +87,12 @@ Preview unified diffs without modifying files:
 pqguard migrate tests/fixtures/vuln_python.py --format diff
 ```
 
-Export a JSON migration plan or apply patches in place:
+Export a JSON migration plan, use crypto-agile OpenSSL 3.5+ wrapper mode, or apply patches with reversible verification:
 
 ```bash
 pqguard migrate ./src --format json -o migration-plan.json
-pqguard migrate ./src --apply
+pqguard migrate ./src --mode crypto-agile --format json
+pqguard migrate ./src --apply --verify --test-cmd "pytest -q"
 ```
 
 `pqguard migrate` classifies each finding by envelope-encryption readiness:
@@ -111,12 +112,12 @@ Tested against `paramiko` (`70` Python files scanned):
 - `11/11` true positives detected
 - `0` false positives
 
-### Launch local dashboard
+### Launch local dashboard and REST API
 
-Start the local web UI on `http://127.0.0.1:8501` combining AST scan findings, TLS probes, and migration diffs (`--host` is repeatable):
+Start the local web UI and JSON telemetry API (`/api/summary`, `/api/history`, `/api/burndown`, `/api/owners`, `/api/scans`) on `http://127.0.0.1:8501`:
 
 ```bash
-pqguard dashboard tests/fixtures/ --host pq.cloudflareresearch.com --port 8501
+pqguard dashboard tests/fixtures/ --host pq.cloudflareresearch.com --service auth-api --owner sec-team --history-file .pqguard-history.json --port 8501
 ```
 
 ### Export standalone HTML report
