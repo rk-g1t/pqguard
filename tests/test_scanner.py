@@ -206,7 +206,11 @@ def test_rust_ignores_non_ecdsa_or_pqc_signing_key(tmp_path):
         "}\n",
         encoding="utf-8",
     )
-    assert scan_file(target) == []
+    findings = scan_file(target)
+    algs = {f.algorithm for f in findings}
+    assert "ECDSA" not in algs
+    assert "ML-DSA-65" not in algs
+    assert algs == {"EdDSA"}
 
 
 def test_detect_envelope_context_strong_weak_and_comments(tmp_path: Path):

@@ -8,6 +8,7 @@ from cyclonedx.model.component import Component, ComponentType
 from cyclonedx.model.component_evidence import ComponentEvidence, Occurrence
 from cyclonedx.model.crypto import (
     AlgorithmProperties,
+    CertificateProperties,
     CryptoAssetType,
     CryptoPrimitive,
     CryptoProperties,
@@ -20,6 +21,7 @@ from pqguard.models import CBOMReport, CryptoFinding, ExposureLevel, PrimitiveTy
 from pqguard.rules import (
     ALGORITHM_RULES,
     EXPOSURE_MULTIPLIERS,
+    NIST_QUANTUM_SECURITY_LEVELS,
     PRIMITIVE_HNDL_MULTIPLIERS,
     data_lifetime_multiplier,
 )
@@ -104,6 +106,7 @@ def build_cbom_report(
             for f in group
         ]
         languages = ",".join(sorted({f.language.value for f in group}))
+        nist_level = NIST_QUANTUM_SECURITY_LEVELS.get(algorithm, 0)
         component = Component(
             name=algorithm,
             type=ComponentType.CRYPTOGRAPHIC_ASSET,
@@ -112,7 +115,8 @@ def build_cbom_report(
                 asset_type=CryptoAssetType.ALGORITHM,
                 algorithm_properties=AlgorithmProperties(
                     primitive=_PRIMITIVE_MAP[primitive_type],
-                    nist_quantum_security_level=0,
+                    parameter_set_identifier=algorithm if nist_level > 0 else None,
+                    nist_quantum_security_level=nist_level,
                 ),
             ),
             evidence=ComponentEvidence(occurrences=occurrences),
@@ -123,6 +127,35 @@ def build_cbom_report(
             ],
         )
         components.append(component)
+
+        cert_occurrences = [
+            Occurrence(
+                location=f.file_path,
+                line=f.line_number,
+                symbol=f.symbol,
+            )
+            for f in group
+            if f.symbol.startswith("x509:")
+        ]
+        if cert_occurrences:
+            components.append(
+                Component(
+                    name=f"{algorithm}-certificate",
+                    type=ComponentType.CRYPTOGRAPHIC_ASSET,
+                    bom_ref=f"cert-{algorithm.lower()}-{primitive_type.value}",
+                    crypto_properties=CryptoProperties(
+                        asset_type=CryptoAssetType.CERTIFICATE,
+                        certificate_properties=CertificateProperties(
+                            certificate_format="X.509",
+                        ),
+                    ),
+                    evidence=ComponentEvidence(occurrences=cert_occurrences),
+                    properties=[
+                        Property(name="pqguard:quantum_risk", value=sample.quantum_risk.value),
+                        Property(name="pqguard:languages", value=languages),
+                    ],
+                )
+            )
 
     bom = Bom(
         metadata=BomMetaData(

@@ -95,8 +95,9 @@ def test_cbom_nist_levels_positive_pqc_and_certificate_assets(tmp_path: Path, ca
     assert by_name["ML-KEM-1024"]["cryptoProperties"]["algorithmProperties"]["nistQuantumSecurityLevel"] == 5
     assert by_name["ML-DSA-65"]["cryptoProperties"]["algorithmProperties"]["nistQuantumSecurityLevel"] == 3
 
-    verdict = evaluate_cbom_fail_closed(cbom_data)
-    assert verdict["allowed"] is True
+    allowed, violations = evaluate_cbom_fail_closed(cbom_data)
+    assert allowed is True
+    assert violations == []
 
     # Certificate artifact emits CryptoAssetType.CERTIFICATE alongside algorithm
     key = rsa.generate_private_key(65537, 2048)
