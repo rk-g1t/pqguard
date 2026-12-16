@@ -436,6 +436,7 @@ def main(argv: list[str] | None = None) -> int:
                 ignore_file=args.ignore_file,
                 use_ignore=not args.no_ignore,
                 baseline_file=args.baseline,
+                include_pqc=(args.format == "cbom"),
             )
             if args.format == "sarif":
                 payload = build_scan_sarif_report(

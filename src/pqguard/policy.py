@@ -15,6 +15,7 @@ from pqguard.models import (
 from pqguard.rules import ALGORITHM_RULES
 
 _RISK_RANK: dict[QuantumRisk, int] = {
+    QuantumRisk.NONE: 0,
     QuantumRisk.LOW: 1,
     QuantumRisk.MEDIUM: 2,
     QuantumRisk.HIGH: 3,
@@ -231,7 +232,7 @@ def meets_fail_threshold(findings: list[CryptoFinding], fail_on: str | None) -> 
         return False
     normalized = fail_on.lower()
     if normalized == "any":
-        return bool(findings)
+        return any(f.quantum_risk != QuantumRisk.NONE for f in findings)
     threshold_rank = _RISK_RANK[QuantumRisk(normalized)]
     return any(_RISK_RANK[f.quantum_risk] >= threshold_rank for f in findings)
 
@@ -290,6 +291,7 @@ def generate_opa_rego_policy(
         "}\n\n"
         "violation contains msg if {\n"
         "    some component in object.get(input, \"components\", [])\n"
+        '    object.get(object.get(component, "cryptoProperties", {}), "assetType", "algorithm") == "algorithm"\n'
         '    name := object.get(component, "name", "")\n'
         "    not name in approved_pqc_algorithms\n"
         '    msg := sprintf("Non-approved or unparameterized algorithm: %s", [name])\n'
@@ -303,6 +305,7 @@ def generate_opa_rego_policy(
         "}\n\n"
         "violation contains msg if {\n"
         '    some component in object.get(input, "components", [])\n'
+        '    object.get(object.get(component, "cryptoProperties", {}), "assetType", "algorithm") == "algorithm"\n'
         '    alg_props := object.get(object.get(component, "cryptoProperties", {}), "algorithmProperties", {})\n'
         '    object.get(alg_props, "nistQuantumSecurityLevel", 0) == 0\n'
         '    msg := sprintf("NIST quantum security level 0 for %s", [object.get(component, "name", "unknown")])\n'
@@ -326,7 +329,9 @@ def evaluate_cbom_fail_closed(
 
     for component in bom_json.get("components", []):
         name = str(component.get("name", ""))
-        if name not in allowed:
+        crypto_props = component.get("cryptoProperties", {})
+        asset_type = crypto_props.get("assetType", "algorithm")
+        if asset_type == "algorithm" and name not in allowed:
             violations.append(f"Non-approved or unparameterized algorithm: {name}")
         for prop in component.get("properties", []):
             if prop.get("name") == "pqguard:quantum_risk" and prop.get("value") in {
@@ -337,8 +342,8 @@ def evaluate_cbom_fail_closed(
                 violations.append(
                     f"Unacceptable quantum risk ({prop.get('value')}) for {name}"
                 )
-        alg_props = component.get("cryptoProperties", {}).get("algorithmProperties")
-        if isinstance(alg_props, dict) and alg_props.get("nistQuantumSecurityLevel", 0) == 0:
+        alg_props = crypto_props.get("algorithmProperties")
+        if asset_type == "algorithm" and isinstance(alg_props, dict) and alg_props.get("nistQuantumSecurityLevel", 0) == 0:
             violations.append(f"NIST quantum security level 0 for {name}")
 
     return len(violations) == 0, violations

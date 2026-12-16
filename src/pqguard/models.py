@@ -30,6 +30,7 @@ class QuantumRisk(str, Enum):
     HIGH = "high"
     MEDIUM = "medium"
     LOW = "low"
+    NONE = "none"
 
 
 class ExposureLevel(str, Enum):

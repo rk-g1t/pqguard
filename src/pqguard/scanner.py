@@ -101,12 +101,22 @@ _PYTHON_EXACT_SYMBOLS: dict[str, str] = {
     "rsa.sign": "RSA",
     "ecdsa.SigningKey.generate": "ECDSA",
     "ecdsa.VerifyingKey.from_pem": "ECDSA",
+    "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey.generate": "EdDSA",
+    "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey.from_public_bytes": "EdDSA",
+    "cryptography.hazmat.primitives.asymmetric.ed448.Ed448PrivateKey.generate": "EdDSA",
+    "cryptography.hazmat.primitives.asymmetric.ed448.Ed448PublicKey.from_public_bytes": "EdDSA",
+    "nacl.signing.SigningKey": "EdDSA",
+    "nacl.signing.SigningKey.generate": "EdDSA",
 }
 
 _PYTHON_HASHLIB_NAMES: dict[str, str] = {
     "md5": "MD5",
     "sha1": "SHA-1",
     "sha-1": "SHA-1",
+    "ed25519": "EdDSA",
+    "ed448": "EdDSA",
+    "eddsa": "EdDSA",
+    "edec": "EdDSA",
 }
 
 _C_CPP_SYMBOLS: dict[str, str] = {
@@ -152,6 +162,9 @@ _C_CPP_SYMBOLS: dict[str, str] = {
     "EVP_sha1": "SHA-1",
     "mbedtls_sha1": "SHA-1",
     "mbedtls_sha1_init": "SHA-1",
+    "EVP_PKEY_ED25519": "EdDSA",
+    "EVP_PKEY_ED448": "EdDSA",
+    "crypto_sign_ed25519": "EdDSA",
 }
 
 _C_CPP_INCLUDE_HINTS: dict[str, str] = {
@@ -197,6 +210,8 @@ _RUST_SCOPED_PREFIXES: dict[str, str] = {
     "sidh::": "SIDH",
     "kyber::": "KyberDraft",
     "pqc_kyber::": "KyberDraft",
+    "ed25519_dalek::": "EdDSA",
+    "ed25519::": "EdDSA",
 }
 
 _RUST_AMBIGUOUS_SYMBOLS: set[str] = {
@@ -228,6 +243,10 @@ _STRING_ALG_MAP: dict[str, str] = {
     "md5": "MD5",
     "sha1": "SHA-1",
     "sha-1": "SHA-1",
+    "ed25519": "EdDSA",
+    "ed448": "EdDSA",
+    "eddsa": "EdDSA",
+    "edec": "EdDSA",
 }
 
 _PYTHON_STRONG_SYMMETRIC: dict[str, str] = {
@@ -388,6 +407,7 @@ _GO_IMPORT_MAP: dict[str, str] = {
     "crypto/dsa": "DSA",
     "crypto/md5": "MD5",
     "crypto/sha1": "SHA-1",
+    "crypto/ed25519": "EdDSA",
 }
 
 _GO_PKG_MAP: dict[str, str] = {
@@ -398,6 +418,7 @@ _GO_PKG_MAP: dict[str, str] = {
     "dsa": "DSA",
     "md5": "MD5",
     "sha1": "SHA-1",
+    "ed25519": "EdDSA",
 }
 
 _JS_CLASSICAL_IMPORTS: dict[str, str] = {
@@ -453,6 +474,17 @@ _JAVA_BC_CLASS_MAP: dict[str, str] = {
     "KyberKeyPairGenerator": "KyberDraft",
     "KyberKEMGenerator": "KyberDraft",
     "HashMLDSASigner": "HashML-DSA",
+    "Ed25519Signer": "EdDSA",
+    "Ed448Signer": "EdDSA",
+}
+
+_JAVA_POSITIVE_PQC_CLASS_MAP: dict[str, str] = {
+    "MLKEMKeyPairGenerator": "ML-KEM-768",
+    "MLKEMGenerator": "ML-KEM-768",
+    "MLDSAKeyPairGenerator": "ML-DSA-65",
+    "MLDSASigner": "ML-DSA-65",
+    "SLHDSAKeyPairGenerator": "SLH-DSA-SHA2-128s",
+    "SLHDSASigner": "SLH-DSA-SHA2-128s",
 }
 
 _SAFE_PQC_SUBSTRINGS = (
@@ -476,19 +508,25 @@ _SAFE_PQC_SUBSTRINGS = (
 )
 
 
-def _classify_crypto_string(raw_value: str) -> str | None:
+def _classify_crypto_string(raw_value: str, *, include_pqc: bool = False) -> str | None:
     lower = raw_value.strip().strip("\"'`").lower()
     if not lower:
         return None
     pqc_marker = _classify_pqc_marker(lower)
     if pqc_marker is not None:
         return pqc_marker
+    if include_pqc:
+        positive_pqc = _classify_positive_pqc(lower)
+        if positive_pqc is not None:
+            return positive_pqc
     if any(safe in lower for safe in _SAFE_PQC_SUBSTRINGS):
         return None
     if lower in _STRING_ALG_MAP:
         return _STRING_ALG_MAP[lower]
     if lower in {"dhkem", "xdh", "x25519", "x448"} or "ecdh" in lower:
         return "ECDH"
+    if "ed25519" in lower or "ed448" in lower or "eddsa" in lower:
+        return "EdDSA"
     if "ecdsa" in lower:
         return "ECDSA"
     if lower == "ec":
@@ -562,8 +600,9 @@ class _EnvelopeAccumulator:
 
 
 class _PythonCryptoVisitor(ast.NodeVisitor):
-    def __init__(self, file_path: str) -> None:
+    def __init__(self, file_path: str, *, include_pqc: bool = False) -> None:
         self.file_path = file_path
+        self.include_pqc = include_pqc
         self.aliases: dict[str, str] = {}
         self.findings: list[CryptoFinding] = []
         self.envelope = _EnvelopeAccumulator()
@@ -775,6 +814,8 @@ class _PythonCryptoVisitor(ast.NodeVisitor):
             arg = node.args[0]
             if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
                 pqc_alg = _classify_pqc_marker(arg.value)
+                if not pqc_alg and self.include_pqc:
+                    pqc_alg = _classify_positive_pqc(arg.value)
                 if pqc_alg:
                     self._record(node.lineno, pqc_alg, f"{resolved}({arg.value!r})")
                     matched = True
@@ -822,16 +863,18 @@ def _attach_envelope(findings: list[CryptoFinding], context: EnvelopeContext) ->
     ]
 
 
-def _scan_python_with_context(file_path: str, source: str) -> tuple[list[CryptoFinding], EnvelopeContext]:
+def _scan_python_with_context(
+    file_path: str, source: str, *, include_pqc: bool = False
+) -> tuple[list[CryptoFinding], EnvelopeContext]:
     tree = ast.parse(source, filename=file_path)
-    visitor = _PythonCryptoVisitor(file_path)
+    visitor = _PythonCryptoVisitor(file_path, include_pqc=include_pqc)
     visitor.visit(tree)
     context = visitor.envelope.build()
     return _attach_envelope(_deduplicate(visitor.findings), context), context
 
 
-def _scan_python(file_path: str, source: str) -> list[CryptoFinding]:
-    findings, _ = _scan_python_with_context(file_path, source)
+def _scan_python(file_path: str, source: str, *, include_pqc: bool = False) -> list[CryptoFinding]:
+    findings, _ = _scan_python_with_context(file_path, source, include_pqc=include_pqc)
     return findings
 
 
@@ -848,12 +891,33 @@ def _classify_pqc_marker(name: str) -> str | None:
     return None
 
 
+def _classify_positive_pqc(name: str) -> str | None:
+    lower = name.lower()
+    if "x25519mlkem768" in lower or "x25519_mlkem768" in lower:
+        return "X25519MLKEM768"
+    if "ml-kem-512" in lower or "ml_kem_512" in lower or "mlkem512" in lower or "generatekey512" in lower:
+        return "ML-KEM-512"
+    if "ml-kem-1024" in lower or "ml_kem_1024" in lower or "mlkem1024" in lower or "generatekey1024" in lower:
+        return "ML-KEM-1024"
+    if "ml-kem" in lower or "ml_kem" in lower or "mlkem" in lower:
+        return "ML-KEM-768"
+    if "ml-dsa-44" in lower or "ml_dsa_44" in lower or "mldsa44" in lower:
+        return "ML-DSA-44"
+    if "ml-dsa-87" in lower or "ml_dsa_87" in lower or "mldsa87" in lower:
+        return "ML-DSA-87"
+    if "ml-dsa" in lower or "ml_dsa" in lower or "mldsa" in lower:
+        return "ML-DSA-65"
+    if "slh-dsa" in lower or "slh_dsa" in lower or "slhdsa" in lower:
+        return "SLH-DSA-SHA2-128s"
+    return None
+
+
 def _node_text(node: tree_sitter.Node, source_bytes: bytes) -> str:
     return source_bytes[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
 
 
 def _match_c_cpp_node(
-    node: tree_sitter.Node, source_bytes: bytes
+    node: tree_sitter.Node, source_bytes: bytes, *, include_pqc: bool = False
 ) -> tuple[str, str] | None:
     text = _node_text(node, source_bytes)
     if node.type == "preproc_include":
@@ -887,6 +951,8 @@ def _match_c_cpp_node(
                 if unquoted in _STRING_ALG_MAP:
                     return _STRING_ALG_MAP[unquoted], text
                 pqc_alg = _classify_pqc_marker(unquoted)
+                if not pqc_alg and include_pqc:
+                    pqc_alg = _classify_positive_pqc(unquoted)
                 if pqc_alg:
                     return pqc_alg, text
         return None
@@ -896,36 +962,46 @@ def _match_c_cpp_node(
             return _C_CPP_SYMBOLS[text], text
         if text.startswith(("OQS_KEM_alg_", "OQS_SIG_alg_")):
             pqc_alg = _classify_pqc_marker(text)
+            if not pqc_alg and include_pqc:
+                pqc_alg = _classify_positive_pqc(text)
             if pqc_alg:
                 return pqc_alg, text
     return None
 
 
-def _collect_rust_vuln_imports(root: tree_sitter.Node, source_bytes: bytes) -> set[str]:
-    imported: set[str] = set()
+def _collect_rust_vuln_imports(root: tree_sitter.Node, source_bytes: bytes) -> dict[str, str]:
+    imported: dict[str, str] = {}
     stack = [root]
     while stack:
         node = stack.pop()
         if node.type == "use_declaration":
             use_text = _node_text(node, source_bytes).removeprefix("pub").strip().removeprefix("use").strip()
-            if any(use_text.startswith(prefix) for prefix in _RUST_SCOPED_PREFIXES):
-                for sym in _RUST_AMBIGUOUS_SYMBOLS:
-                    if sym in use_text:
-                        imported.add(sym)
+            for prefix, alg in _RUST_SCOPED_PREFIXES.items():
+                if use_text.startswith(prefix):
+                    for sym in _RUST_AMBIGUOUS_SYMBOLS:
+                        if sym in use_text:
+                            imported[sym] = alg
+                    break
             continue
         stack.extend(node.children)
     return imported
 
 
 def _match_rust_node(
-    node: tree_sitter.Node, source_bytes: bytes, vuln_imports: set[str]
+    node: tree_sitter.Node, source_bytes: bytes, vuln_imports: dict[str, str], *, include_pqc: bool = False
 ) -> tuple[str, str] | None:
     text = _node_text(node, source_bytes)
     if node.type in {"scoped_identifier", "scoped_type_identifier"}:
         for prefix, alg in _RUST_SCOPED_PREFIXES.items():
             if text.startswith(prefix):
                 return alg, text
+        if include_pqc:
+            pqc_alg = _classify_positive_pqc(text)
+            if pqc_alg:
+                return pqc_alg, text
         leaf = text.split("::")[-1]
+        if leaf in vuln_imports:
+            return vuln_imports[leaf], text
         if leaf in _RUST_SYMBOLS and leaf not in _RUST_AMBIGUOUS_SYMBOLS:
             return _RUST_SYMBOLS[leaf], text
         return None
@@ -935,7 +1011,9 @@ def _match_rust_node(
         if parent and parent.type in {"scoped_identifier", "scoped_type_identifier"}:
             if parent.child_by_field_name("name") == node:
                 return None
-        if text in _RUST_AMBIGUOUS_SYMBOLS and text not in vuln_imports:
+        if text in _RUST_AMBIGUOUS_SYMBOLS:
+            if text in vuln_imports:
+                return vuln_imports[text], text
             return None
         if text in _RUST_SYMBOLS:
             return _RUST_SYMBOLS[text], text
@@ -968,7 +1046,7 @@ def _collect_c_cpp_envelope(
 
 
 def _collect_rust_envelope(
-    node: tree_sitter.Node, source_bytes: bytes, vuln_imports: set[str], envelope: _EnvelopeAccumulator
+    node: tree_sitter.Node, source_bytes: bytes, vuln_imports: dict[str, str], envelope: _EnvelopeAccumulator
 ) -> None:
     text = _node_text(node, source_bytes)
     if node.type in {"scoped_identifier", "scoped_type_identifier"}:
@@ -1013,7 +1091,9 @@ def _collect_go_envelope(
         envelope.has_asymmetric_encryption = True
 
 
-def _match_go_node(node: tree_sitter.Node, source_bytes: bytes) -> tuple[str, str] | None:
+def _match_go_node(
+    node: tree_sitter.Node, source_bytes: bytes, *, include_pqc: bool = False
+) -> tuple[str, str] | None:
     if node.type == "import_spec":
         path_node = node.child_by_field_name("path")
         if path_node is None:
@@ -1024,6 +1104,10 @@ def _match_go_node(node: tree_sitter.Node, source_bytes: bytes) -> tuple[str, st
         pqc_marker = _classify_pqc_marker(pkg_path)
         if pqc_marker is not None:
             return pqc_marker, pkg_path
+        if include_pqc:
+            pos_pqc = _classify_positive_pqc(pkg_path)
+            if pos_pqc is not None:
+                return pos_pqc, pkg_path
         return None
 
     if node.type == "selector_expression":
@@ -1037,6 +1121,10 @@ def _match_go_node(node: tree_sitter.Node, source_bytes: bytes) -> tuple[str, st
         pqc_marker = _classify_pqc_marker(pkg_name)
         if pqc_marker is not None:
             return pqc_marker, full_text
+        if include_pqc:
+            pos_pqc = _classify_positive_pqc(full_text)
+            if pos_pqc is not None:
+                return pos_pqc, full_text
     return None
 
 
@@ -1079,7 +1167,9 @@ def _collect_js_ts_envelope(
         envelope.has_asymmetric_encryption = True
 
 
-def _match_js_ts_node(node: tree_sitter.Node, source_bytes: bytes) -> tuple[str, str] | None:
+def _match_js_ts_node(
+    node: tree_sitter.Node, source_bytes: bytes, *, include_pqc: bool = False
+) -> tuple[str, str] | None:
     if node.type == "import_statement":
         src_node = node.child_by_field_name("source")
         if src_node is not None:
@@ -1116,7 +1206,7 @@ def _match_js_ts_node(node: tree_sitter.Node, source_bytes: bytes) -> tuple[str,
             lower = raw.strip("\"'").lower()
             if lower in _STRING_STRONG_SYMMETRIC or lower in _STRING_WEAK_SYMMETRIC:
                 return None
-            alg = _classify_crypto_string(raw)
+            alg = _classify_crypto_string(raw, include_pqc=include_pqc)
             return (alg, f"{method_name}({raw})") if alg else None
         if first_arg.type == "object":
             for child in first_arg.named_children:
@@ -1126,7 +1216,7 @@ def _match_js_ts_node(node: tree_sitter.Node, source_bytes: bytes) -> tuple[str,
                     if key_node and val_node and _node_text(key_node, source_bytes).strip("\"'") == "name":
                         if val_node.type == "string":
                             raw = _node_text(val_node, source_bytes)
-                            alg = _classify_crypto_string(raw)
+                            alg = _classify_crypto_string(raw, include_pqc=include_pqc)
                             return (alg, f"{method_name}({raw})") if alg else None
                         return "UNRESOLVED_CRYPTO", f"{obj_name}.{method_name}"
             return None
@@ -1166,12 +1256,18 @@ def _collect_java_envelope(
         envelope.has_asymmetric_encryption = True
 
 
-def _match_java_node(node: tree_sitter.Node, source_bytes: bytes) -> tuple[str, str] | None:
+def _match_java_node(
+    node: tree_sitter.Node, source_bytes: bytes, *, include_pqc: bool = False
+) -> tuple[str, str] | None:
     if node.type == "import_declaration":
         text = _node_text(node, source_bytes)
         pqc_marker = _classify_pqc_marker(text)
         if pqc_marker is not None and "hashmldsa" not in text.lower():
             return pqc_marker, text.strip()
+        if include_pqc:
+            pos_pqc = _classify_positive_pqc(text)
+            if pos_pqc is not None:
+                return pos_pqc, text.strip()
         return None
 
     if node.type == "object_creation_expression":
@@ -1180,6 +1276,8 @@ def _match_java_node(node: tree_sitter.Node, source_bytes: bytes) -> tuple[str, 
             cls_name = _node_text(type_node, source_bytes).split(".")[-1]
             if cls_name in _JAVA_BC_CLASS_MAP:
                 return _JAVA_BC_CLASS_MAP[cls_name], cls_name
+            if include_pqc and cls_name in _JAVA_POSITIVE_PQC_CLASS_MAP:
+                return _JAVA_POSITIVE_PQC_CLASS_MAP[cls_name], cls_name
         return None
 
     if node.type == "method_invocation":
@@ -1202,18 +1300,18 @@ def _match_java_node(node: tree_sitter.Node, source_bytes: bytes) -> tuple[str, 
         lower = raw.strip('"').lower()
         if any(safe in lower for safe in ("aes/", "chacha20")):
             return None
-        alg = _classify_crypto_string(raw)
+        alg = _classify_crypto_string(raw, include_pqc=include_pqc)
         if alg is not None:
             return alg, f"{receiver}.getInstance({raw})"
     return None
 
 
 def _scan_tree_sitter_with_context(
-    file_path: str, source_bytes: bytes, language: Language
+    file_path: str, source_bytes: bytes, language: Language, *, include_pqc: bool = False
 ) -> tuple[list[CryptoFinding], EnvelopeContext]:
     parser = _TSX_PARSER if file_path.lower().endswith(".tsx") else _TS_PARSERS[language]
     tree = parser.parse(source_bytes)
-    vuln_imports = _collect_rust_vuln_imports(tree.root_node, source_bytes) if language == Language.RUST else set()
+    vuln_imports = _collect_rust_vuln_imports(tree.root_node, source_bytes) if language == Language.RUST else {}
     findings: list[CryptoFinding] = []
     envelope = _EnvelopeAccumulator()
 
@@ -1224,19 +1322,19 @@ def _scan_tree_sitter_with_context(
             continue
         if language == Language.RUST:
             _collect_rust_envelope(node, source_bytes, vuln_imports, envelope)
-            match = _match_rust_node(node, source_bytes, vuln_imports)
+            match = _match_rust_node(node, source_bytes, vuln_imports, include_pqc=include_pqc)
         elif language == Language.GO:
             _collect_go_envelope(node, source_bytes, envelope)
-            match = _match_go_node(node, source_bytes)
+            match = _match_go_node(node, source_bytes, include_pqc=include_pqc)
         elif language in {Language.JAVASCRIPT, Language.TYPESCRIPT}:
             _collect_js_ts_envelope(node, source_bytes, envelope)
-            match = _match_js_ts_node(node, source_bytes)
+            match = _match_js_ts_node(node, source_bytes, include_pqc=include_pqc)
         elif language == Language.JAVA:
             _collect_java_envelope(node, source_bytes, envelope)
-            match = _match_java_node(node, source_bytes)
+            match = _match_java_node(node, source_bytes, include_pqc=include_pqc)
         else:
             _collect_c_cpp_envelope(node, source_bytes, envelope)
-            match = _match_c_cpp_node(node, source_bytes)
+            match = _match_c_cpp_node(node, source_bytes, include_pqc=include_pqc)
         if match:
             alg, symbol = match
             findings.append(
@@ -1255,9 +1353,11 @@ def _scan_tree_sitter_with_context(
 
 
 def _scan_tree_sitter(
-    file_path: str, source_bytes: bytes, language: Language
+    file_path: str, source_bytes: bytes, language: Language, *, include_pqc: bool = False
 ) -> list[CryptoFinding]:
-    findings, _ = _scan_tree_sitter_with_context(file_path, source_bytes, language)
+    findings, _ = _scan_tree_sitter_with_context(
+        file_path, source_bytes, language, include_pqc=include_pqc
+    )
     return findings
 
 
@@ -1796,14 +1896,18 @@ def _scan_oci_directory(root: Path) -> list[CryptoFinding]:
     return _scan_oci_index(root.as_posix(), _read_disk)
 
 
-def _scan_bytes_for_name(display_path: str, file_name: str, raw_bytes: bytes) -> list[CryptoFinding]:
+def _scan_bytes_for_name(
+    display_path: str, file_name: str, raw_bytes: bytes, *, include_pqc: bool = False
+) -> list[CryptoFinding]:
     lower = file_name.lower()
     suffix = Path(lower).suffix
     language = _EXTENSION_LANGUAGE.get(suffix)
     if language == Language.PYTHON:
-        return _scan_python(display_path, raw_bytes.decode("utf-8", errors="replace"))
+        return _scan_python(
+            display_path, raw_bytes.decode("utf-8", errors="replace"), include_pqc=include_pqc
+        )
     if language is not None:
-        return _scan_tree_sitter(display_path, raw_bytes, language)
+        return _scan_tree_sitter(display_path, raw_bytes, language, include_pqc=include_pqc)
     if suffix in _PEM_CERT_EXTENSIONS:
         return _scan_pem_bytes(display_path, raw_bytes)
     if suffix in _DER_CERT_EXTENSIONS:
@@ -1815,11 +1919,13 @@ def _scan_bytes_for_name(display_path: str, file_name: str, raw_bytes: bytes) ->
     return _scan_config_bytes(display_path, file_name, raw_bytes)
 
 
-def scan_file(path: str | Path) -> list[CryptoFinding]:
+def scan_file(path: str | Path, *, include_pqc: bool = False) -> list[CryptoFinding]:
     file_path = Path(path)
     if not file_path.is_file() or not _is_scannable_name(file_path.name):
         return []
-    return _scan_bytes_for_name(file_path.as_posix(), file_path.name, file_path.read_bytes())
+    return _scan_bytes_for_name(
+        file_path.as_posix(), file_path.name, file_path.read_bytes(), include_pqc=include_pqc
+    )
 
 
 def scan_path(
@@ -1828,13 +1934,14 @@ def scan_path(
     ignore_file: str | Path | None = None,
     use_ignore: bool = True,
     baseline_file: str | Path | None = None,
+    include_pqc: bool = False,
 ) -> list[CryptoFinding]:
     root = Path(target)
     if not root.exists():
         raise FileNotFoundError(f"Scan target does not exist: {target}")
 
     if root.is_file():
-        findings = scan_file(root)
+        findings = scan_file(root, include_pqc=include_pqc)
     elif (root / "oci-layout").is_file() and (root / "index.json").is_file():
         findings = _scan_oci_directory(root)
     else:
@@ -1843,7 +1950,7 @@ def scan_path(
             if entry.is_dir() and (entry / "oci-layout").is_file() and (entry / "index.json").is_file():
                 findings.extend(_scan_oci_directory(entry))
             elif entry.is_file() and _is_scannable_name(entry.name):
-                findings.extend(scan_file(entry))
+                findings.extend(scan_file(entry, include_pqc=include_pqc))
 
     if use_ignore or ignore_file is not None:
         resolved_ignore = find_ignore_file(root, explicit_ignore=ignore_file)
