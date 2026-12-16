@@ -59,5 +59,7 @@ def test_cross_os_docker_ci_and_pypi_release_workflows():
     release_text = release_file.read_text(encoding="utf-8")
     assert "v*" in release_text
     assert "id-token: write" in release_text
+    assert "environment:" in release_text
+    assert "name: pypi" in release_text
     assert "pypa/gh-action-pypi-publish" in release_text
     assert "python -m build" in release_text
