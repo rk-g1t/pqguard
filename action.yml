@@ -1,16 +1,16 @@
 name: PQGuard PQC Scanner and TLS Prober
-description: Scan repositories, certificates, configs, and containers for quantum-vulnerable cryptography or probe live TLS/SSH endpoints.
+description: Scan repositories, certificates, configs, and containers for quantum-vulnerable cryptography or probe live TLS/SSH/MTC endpoints.
 branding:
   icon: shield
   color: blue
 
 inputs:
   command:
-    description: Subcommand to run (scan or probe).
+    description: Subcommand to run (scan, probe, fleet, pr-comment, audit).
     required: false
     default: scan
   path:
-    description: Target file or directory path for pqguard scan.
+    description: Target file or directory path for scan, pr-comment, or audit.
     required: false
     default: .
   targets:
@@ -18,7 +18,7 @@ inputs:
     required: false
     default: ""
   format:
-    description: Output format (sarif, cbom, rego for scan; sarif, json, csv, html for probe).
+    description: Output format (sarif, cbom, rego, json, csv, html, markdown).
     required: false
     default: sarif
   output:
@@ -37,6 +37,30 @@ inputs:
     description: Confidentiality lifetime in years for HNDL scoring.
     required: false
     default: "10"
+  cdx-version:
+    description: CycloneDX CBOM version for scan (1.6 or 1.7).
+    required: false
+    default: "1.6"
+  baseline:
+    description: Optional baseline CycloneDX CBOM JSON file for scan or pr-comment.
+    required: false
+    default: ""
+  check-mtc:
+    description: Set to true to enable Merkle Tree Certificate (PLANTS 0xCA34) probing.
+    required: false
+    default: "false"
+  workers:
+    description: Maximum concurrent workers for pqguard probe.
+    required: false
+    default: "16"
+  manifest:
+    description: Path to fleet.json manifest for pqguard fleet.
+    required: false
+    default: ""
+  inventory:
+    description: Path to KMS/HSM inventory JSON for pqguard audit.
+    required: false
+    default: ""
   python-version:
     description: Python version used to run PQGuard.
     required: false
@@ -71,21 +95,66 @@ runs:
         PQG_FAIL_ON: ${{ inputs.fail-on }}
         PQG_EXPOSURE: ${{ inputs.exposure }}
         PQG_LIFETIME: ${{ inputs.data-lifetime-years }}
+        PQG_CDX_VERSION: ${{ inputs.cdx-version }}
+        PQG_BASELINE: ${{ inputs.baseline }}
+        PQG_CHECK_MTC: ${{ inputs.check-mtc }}
+        PQG_WORKERS: ${{ inputs.workers }}
+        PQG_MANIFEST: ${{ inputs.manifest }}
+        PQG_INVENTORY: ${{ inputs.inventory }}
       run: |
         set -euo pipefail
         echo "output-file=${PQG_OUTPUT}" >> "${GITHUB_OUTPUT}"
         args=()
-        if [ "${PQG_COMMAND}" = "probe" ]; then
-          args+=(probe)
-          if [ -n "${PQG_TARGETS}" ]; then
-            read -r -a target_arr <<< "${PQG_TARGETS}"
-            args+=("${target_arr[@]}")
-          fi
-          args+=(--format "${PQG_FORMAT}" -o "${PQG_OUTPUT}")
-        else
-          args+=(scan "${PQG_PATH}" --format "${PQG_FORMAT}" --exposure "${PQG_EXPOSURE}" --data-lifetime-years "${PQG_LIFETIME}" -o "${PQG_OUTPUT}")
-        fi
-        if [ -n "${PQG_FAIL_ON}" ]; then
-          args+=(--fail-on "${PQG_FAIL_ON}")
-        fi
+        case "${PQG_COMMAND}" in
+          probe)
+            args+=(probe)
+            if [ -n "${PQG_TARGETS}" ]; then
+              read -r -a target_arr <<< "${PQG_TARGETS}"
+              args+=("${target_arr[@]}")
+            fi
+            args+=(--workers "${PQG_WORKERS}" --format "${PQG_FORMAT}" -o "${PQG_OUTPUT}")
+            if [ "${PQG_CHECK_MTC}" = "true" ]; then
+              args+=(--check-mtc)
+            fi
+            if [ -n "${PQG_FAIL_ON}" ]; then
+              args+=(--fail-on "${PQG_FAIL_ON}")
+            fi
+            ;;
+          fleet)
+            args+=(fleet)
+            if [ -n "${PQG_MANIFEST}" ]; then
+              args+=(--manifest "${PQG_MANIFEST}")
+            elif [ -n "${PQG_PATH}" ]; then
+              args+=("${PQG_PATH}")
+            fi
+            args+=(--format "${PQG_FORMAT}" -o "${PQG_OUTPUT}")
+            ;;
+          pr-comment)
+            args+=(pr-comment "${PQG_PATH}" --format "${PQG_FORMAT}" -o "${PQG_OUTPUT}")
+            if [ -n "${PQG_BASELINE}" ]; then
+              args+=(--baseline "${PQG_BASELINE}")
+            fi
+            if [ -n "${PQG_FAIL_ON}" ]; then
+              args+=(--fail-on "${PQG_FAIL_ON}")
+            fi
+            ;;
+          audit)
+            args+=(audit "${PQG_PATH}" --format "${PQG_FORMAT}" -o "${PQG_OUTPUT}")
+            if [ -n "${PQG_INVENTORY}" ]; then
+              args+=(--inventory "${PQG_INVENTORY}")
+            fi
+            if [ -n "${PQG_FAIL_ON}" ]; then
+              args+=(--fail-on "${PQG_FAIL_ON}")
+            fi
+            ;;
+          *)
+            args+=(scan "${PQG_PATH}" --format "${PQG_FORMAT}" --cdx-version "${PQG_CDX_VERSION}" --exposure "${PQG_EXPOSURE}" --data-lifetime-years "${PQG_LIFETIME}" -o "${PQG_OUTPUT}")
+            if [ -n "${PQG_BASELINE}" ]; then
+              args+=(--baseline "${PQG_BASELINE}")
+            fi
+            if [ -n "${PQG_FAIL_ON}" ]; then
+              args+=(--fail-on "${PQG_FAIL_ON}")
+            fi
+            ;;
+        esac
         pqguard "${args[@]}"

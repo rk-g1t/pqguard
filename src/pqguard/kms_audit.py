@@ -252,7 +252,13 @@ def _extract_iac_tls_expectations(target: Path) -> list[dict[str, Any]]:
 
         requires_pqc = "mlkem" in lower or "kyber" in lower
         requires_tls13 = "tlsv1.3" in lower or "tls13" in lower
-        allows_legacy = bool(re.search(r"\b(?:TLSv1(?:\.[012])?|ELBSecurityPolicy-2016-08|ELBSecurityPolicy-TLS-1-2)\b", text, re.IGNORECASE))
+        allows_legacy = bool(
+            re.search(
+                r"\b(?:TLSv1(?:\.[012])?(?!\.\d)|ELBSecurityPolicy-2016-08|ELBSecurityPolicy-TLS-1-2)\b",
+                text,
+                re.IGNORECASE,
+            )
+        )
         expectations.append(
             {
                 "source": file_path.as_posix(),
@@ -275,7 +281,7 @@ def _load_probe_observations(
         if doc.get("version") == "2.1.0" and "runs" in doc:
             for run in doc.get("runs", []):
                 for item in run.get("results", []):
-                    if item.get("ruleId") == "PQG-TLS-005":
+                    if item.get("ruleId") in {"PQG-TLS-005", "PQG-TLS-006"}:
                         continue
                     props = item.get("properties", {})
                     if "host" in props:
@@ -320,7 +326,7 @@ def detect_iac_tls_drift(
             expected_parts.append("X25519MLKEM768")
         expected_str = " + ".join(expected_parts) if expected_parts else "TLS policy"
 
-        if exp["allows_legacy"] and not observations:
+        if exp["allows_legacy"]:
             drift_findings.append(
                 IaCDriftFinding(
                     resource=exp["source"],
@@ -332,7 +338,8 @@ def detect_iac_tls_drift(
                     recommendation="Enforce TLSv1.3 minimum and X25519MLKEM768 in IaC configuration.",
                 )
             )
-            continue
+            if not observations:
+                continue
 
         matched_obs = [
             obs
