@@ -261,3 +261,87 @@ def test_probe_pcap_reassembles_segmented_tls_client_and_server_hello(tmp_path: 
     assert results[0].negotiated_group == "X25519MLKEM768"
     assert results[0].client_hello_bytes == len(ch)
     assert results[0].mtu_exceeded is True
+
+
+def test_live_localhost_tls13_probe_with_ca_bundle_and_insecure(tmp_path: Path):
+    import datetime
+    import ipaddress
+    import ssl
+    import threading
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    now = datetime.datetime.now(datetime.timezone.utc)
+    subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=30))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    cert_path = tmp_path / "srv.pem"
+    key_path = tmp_path / "srv.key"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+
+    srv_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    srv_ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    srv_ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+
+    srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv_sock.bind(("127.0.0.1", 0))
+    srv_sock.listen(4)
+    port = srv_sock.getsockname()[1]
+
+    def _serve() -> None:
+        while True:
+            try:
+                conn, _ = srv_sock.accept()
+            except OSError:
+                break
+            try:
+                conn.settimeout(2.0)
+                with srv_ctx.wrap_socket(conn, server_side=True) as tls_conn:
+                    tls_conn.recv(1024)
+            except (OSError, ssl.SSLError):
+                pass
+            finally:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+    thread = threading.Thread(target=_serve, daemon=True)
+    thread.start()
+    try:
+        strict_res = probe_tls("127.0.0.1", port, timeout=2.0)
+        assert strict_res.status == ProbeStatus.INCONCLUSIVE
+
+        ca_res = probe_tls("127.0.0.1", port, timeout=2.0, ca_bundle=str(cert_path))
+        assert ca_res.tls_version == "TLSv1.3"
+        assert ca_res.status != ProbeStatus.INCONCLUSIVE
+        assert ca_res.classical_cert_chain_bytes is not None and ca_res.classical_cert_chain_bytes > 0
+
+        insecure_res = probe_tls("127.0.0.1", port, timeout=2.0, insecure=True)
+        assert insecure_res.tls_version == "TLSv1.3"
+        assert insecure_res.status != ProbeStatus.INCONCLUSIVE
+    finally:
+        srv_sock.close()
+        thread.join(timeout=2.0)
