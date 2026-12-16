@@ -237,3 +237,37 @@ class FleetReport:
     classical_fallback_endpoints: int = 0
     algorithms_by_count: dict[str, int] = field(default_factory=dict)
     owners: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class KMSFinding:
+    provider: str
+    resource_id: str
+    algorithm: str
+    quantum_risk: QuantumRisk
+    pqc_ready: bool
+    detail: str
+    recommendation: str
+    source: str
+
+
+@dataclass(frozen=True)
+class IaCDriftFinding:
+    resource: str
+    expected_policy: str
+    actual_policy: str
+    drifted: bool
+    quantum_risk: QuantumRisk
+    detail: str
+    recommendation: str
+
+
+@dataclass
+class KMSAuditReport:
+    target: str
+    kms_findings: list[KMSFinding] = field(default_factory=list)
+    drift_findings: list[IaCDriftFinding] = field(default_factory=list)
+    total_resources: int = 0
+    pqc_ready_count: int = 0
+    vulnerable_count: int = 0
+    drift_count: int = 0

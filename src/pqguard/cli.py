@@ -16,6 +16,11 @@ from pqguard.fleet import (
     post_pr_comment,
     render_pr_comment,
 )
+from pqguard.kms_audit import (
+    audit_meets_fail_threshold,
+    format_kms_audit_report,
+    run_kms_audit,
+)
 from pqguard.migrator import build_migration, plan_to_dict
 from pqguard.models import ExposureLevel
 from pqguard.policy import (
@@ -349,6 +354,43 @@ def _build_parser() -> argparse.ArgumentParser:
         "--output",
         help="Write PR comment output to file instead of stdout.",
     )
+
+    audit_parser = subparsers.add_parser(
+        "audit",
+        help="Audit cloud KMS/HSM PQC capabilities, firmware roots, and IaC TLS policy drift.",
+    )
+    audit_parser.add_argument("path", help="Target repository or IaC directory to audit.")
+    audit_parser.add_argument(
+        "--inventory",
+        help="Optional JSON inventory of AWS KMS, GCP KMS, Azure Key Vault, Vault, and PKCS#11 resources.",
+    )
+    audit_parser.add_argument(
+        "--probe-report",
+        help="Optional probe SARIF/JSON file to compare against declared IaC TLS policy.",
+    )
+    audit_parser.add_argument(
+        "--host",
+        action="append",
+        dest="hosts",
+        default=[],
+        help="Live TLS host[:port] to compare against declared IaC TLS policy (repeatable).",
+    )
+    audit_parser.add_argument(
+        "--format",
+        choices=["json", "markdown"],
+        default="json",
+        help="Output format (default: json).",
+    )
+    audit_parser.add_argument(
+        "--fail-on",
+        choices=["critical", "high", "medium", "low", "any"],
+        help="Exit with code 2 if any vulnerable KMS resource or IaC drift meets or exceeds this threshold.",
+    )
+    audit_parser.add_argument(
+        "-o",
+        "--output",
+        help="Write audit output to file instead of stdout.",
+    )
     return parser
 
 
@@ -605,8 +647,25 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         return 0
 
-    return 0
-
+    if args.command == "audit":
+        target = Path(args.path)
+        if not target.exists():
+            print(f"Error: path not found: {args.path}", file=sys.stderr)
+            return 1
+        try:
+            report = run_kms_audit(
+                target,
+                inventory_path=args.inventory,
+                probe_report_path=args.probe_report,
+                hosts=args.hosts or None,
+            )
+        except (FileNotFoundError, ValueError, json.JSONDecodeError, OSError) as exc:
+            print(f"Error running KMS/IaC audit: {exc}", file=sys.stderr)
+            return 1
+        _write_output(format_kms_audit_report(report, args.format), args.output)
+        if audit_meets_fail_threshold(report, args.fail_on):
+            return 2
+        return 0
     return 1
 
 
