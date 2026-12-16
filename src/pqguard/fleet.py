@@ -81,6 +81,8 @@ def _extract_sarif_metrics(
             if rule_id == "PQG-TLS-005":
                 bloat += 1
                 continue
+            if rule_id == "PQG-TLS-006":
+                continue
             if rule_id.startswith("PQG-SCAN-"):
                 alg = str(props.get("algorithm") or rule_id.removeprefix("PQG-SCAN-"))
                 algs[alg] += 1

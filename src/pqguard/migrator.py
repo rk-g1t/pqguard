@@ -857,6 +857,26 @@ def build_migration(
                 file_changed = True
 
         if file_changed:
+            if (
+                any("pqguard_crypto." in body for body in current_bodies)
+                and not any("pqguard_crypto" in body and "import" in body for body in current_bodies)
+            ):
+                insert_idx = 0
+                for idx_line, body in enumerate(current_bodies):
+                    stripped = body.strip()
+                    if stripped.startswith(("import ", "from ")):
+                        insert_idx = idx_line + 1
+                    elif stripped and not stripped.startswith("#"):
+                        break
+                default_ending = endings[0] if endings else "\n"
+                current_bodies.insert(
+                    insert_idx, "from pqguard import crypto_agile as pqguard_crypto"
+                )
+                endings.insert(insert_idx, default_ending)
+                touched_files[path] = [
+                    ln + 1 if ln >= insert_idx + 1 else ln for ln in touched_files[path]
+                ]
+
             coalesced_diffs.append(
                 redact_secret_material(
                     _build_unified_diff(file_path, orig_bodies, current_bodies)
