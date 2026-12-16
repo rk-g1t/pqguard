@@ -7,6 +7,11 @@ import ssl
 import struct
 import xml.etree.ElementTree as ET
 
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes, hmac
+from cryptography.hazmat.primitives.asymmetric import x25519
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
+
 from pqguard.models import CertChainBudget, ProbeSeverity, ProbeStatus, TLSProbeResult
 
 SINGLE_PACKET_MSS = 1440
@@ -105,19 +110,21 @@ def _encode_extension(ext_type: int, payload: bytes) -> bytes:
     return struct.pack("!HH", ext_type, len(payload)) + payload
 
 
-def build_tls13_client_hello(
+def build_tls13_client_hello_with_key(
     host: str,
     *,
     include_trust_anchors: bool = False,
     trust_anchor_ids: tuple[bytes, ...] = (),
-) -> bytes:
+    classical_only_share: bool = False,
+) -> tuple[bytes, x25519.X25519PrivateKey]:
     sni_bytes = host.encode("ascii")
     sni_entry = struct.pack("!BH", 0, len(sni_bytes)) + sni_bytes
     ext_sni = _encode_extension(_EXT_SERVER_NAME, struct.pack("!H", len(sni_entry)) + sni_entry)
 
     ext_versions = _encode_extension(_EXT_SUPPORTED_VERSIONS, struct.pack("!BH", 2, 0x0304))
 
-    groups_payload = b"".join(struct.pack("!H", group_id) for group_id in _OFFERED_GROUPS)
+    offered = (0x001D, 0x0017, 0x0018, 0x0019) if classical_only_share else _OFFERED_GROUPS
+    groups_payload = b"".join(struct.pack("!H", group_id) for group_id in offered)
     ext_groups = _encode_extension(_EXT_SUPPORTED_GROUPS, struct.pack("!H", len(groups_payload)) + groups_payload)
 
     sig_payload = b"".join(struct.pack("!H", sig_id) for sig_id in _SIG_ALGS)
@@ -125,15 +132,19 @@ def build_tls13_client_hello(
 
     ext_psk_modes = _encode_extension(_EXT_PSK_KEY_EXCHANGE_MODES, struct.pack("!BB", 1, 1))
 
-    # ML-KEM-768 ek requires 12-bit polynomial coefficients < 3329 (0x0001 satisfies this) plus 32B rho and 32B X25519 share.
-    mlkem_x25519_share = (b"\x01\x00" * 576) + os.urandom(32) + os.urandom(32)
-    x25519_share = b"\x09" + (b"\x00" * 31)
-    shares_payload = (
-        struct.pack("!HH", 0x11EC, len(mlkem_x25519_share))
-        + mlkem_x25519_share
-        + struct.pack("!HH", 0x001D, len(x25519_share))
-        + x25519_share
-    )
+    client_x25519_priv = x25519.X25519PrivateKey.generate()
+    x25519_share = client_x25519_priv.public_key().public_bytes_raw()
+    if classical_only_share:
+        shares_payload = struct.pack("!HH", 0x001D, len(x25519_share)) + x25519_share
+    else:
+        # ML-KEM-768 ek requires 12-bit polynomial coefficients < 3329 (0x0001 satisfies this) plus 32B rho and 32B X25519 share.
+        mlkem_x25519_share = (b"\x01\x00" * 576) + os.urandom(32) + os.urandom(32)
+        shares_payload = (
+            struct.pack("!HH", 0x11EC, len(mlkem_x25519_share))
+            + mlkem_x25519_share
+            + struct.pack("!HH", 0x001D, len(x25519_share))
+            + x25519_share
+        )
     ext_key_share = _encode_extension(_EXT_KEY_SHARE, struct.pack("!H", len(shares_payload)) + shares_payload)
 
     extensions = ext_sni + ext_versions + ext_groups + ext_sig_algs + ext_psk_modes + ext_key_share
@@ -158,7 +169,22 @@ def build_tls13_client_hello(
         + extensions
     )
     handshake = struct.pack("!B", 1) + len(body).to_bytes(3, "big") + body
-    return struct.pack("!BHH", _TLS_HANDSHAKE_CONTENT_TYPE, 0x0301, len(handshake)) + handshake
+    record = struct.pack("!BHH", _TLS_HANDSHAKE_CONTENT_TYPE, 0x0301, len(handshake)) + handshake
+    return record, client_x25519_priv
+
+
+def build_tls13_client_hello(
+    host: str,
+    *,
+    include_trust_anchors: bool = False,
+    trust_anchor_ids: tuple[bytes, ...] = (),
+) -> bytes:
+    record, _ = build_tls13_client_hello_with_key(
+        host,
+        include_trust_anchors=include_trust_anchors,
+        trust_anchor_ids=trust_anchor_ids,
+    )
+    return record
 
 
 def parse_trust_anchors_extension(ext_data: bytes) -> tuple[str, ...]:
@@ -260,11 +286,146 @@ def _recv_exact(sock: socket.socket, size: int) -> bytes:
     remaining = size
     while remaining > 0:
         chunk = sock.recv(remaining)
-        if not chunk:
+        if not chunk or not isinstance(chunk, (bytes, bytearray)):
             break
-        chunks.append(chunk)
+        chunks.append(bytes(chunk))
         remaining -= len(chunk)
     return b"".join(chunks)
+
+
+def _tls13_hkdf_extract(salt: bytes, ikm: bytes, hash_alg: hashes.HashAlgorithm) -> bytes:
+    h = hmac.HMAC(salt, hash_alg)
+    h.update(ikm)
+    return h.finalize()
+
+
+def _tls13_hkdf_expand_label(
+    secret: bytes,
+    label: bytes,
+    context: bytes,
+    length: int,
+    hash_alg: hashes.HashAlgorithm,
+) -> bytes:
+    full_label = b"tls13 " + label
+    hkdf_label = (
+        struct.pack("!H", length)
+        + struct.pack("!B", len(full_label))
+        + full_label
+        + struct.pack("!B", len(context))
+        + context
+    )
+    out = b""
+    prev = b""
+    counter = 1
+    while len(out) < length:
+        h = hmac.HMAC(secret, hash_alg)
+        h.update(prev + hkdf_label + bytes([counter]))
+        prev = h.finalize()
+        out += prev
+        counter += 1
+    return out[:length]
+
+
+def _extract_server_hello_key_share(handshake: bytes) -> tuple[int, int, bytes] | None:
+    if len(handshake) < 42 or handshake[0] != _TLS_SERVER_HELLO_TYPE:
+        return None
+    pos = 4 + 2 + 32
+    sid_len = handshake[pos]
+    pos += 1 + sid_len
+    if pos + 5 > len(handshake):
+        return None
+    cipher_id = struct.unpack("!H", handshake[pos : pos + 2])[0]
+    pos += 3
+    ext_len = struct.unpack("!H", handshake[pos : pos + 2])[0]
+    pos += 2
+    ext_end = min(pos + ext_len, len(handshake))
+    while pos + 4 <= ext_end:
+        ext_type, length = struct.unpack("!HH", handshake[pos : pos + 4])
+        pos += 4
+        ext_data = handshake[pos : pos + length]
+        pos += length
+        if len(ext_data) < length:
+            break
+        if ext_type == _EXT_KEY_SHARE and length >= 4:
+            group_id, key_len = struct.unpack("!HH", ext_data[:4])
+            if 4 + key_len <= len(ext_data):
+                return cipher_id, group_id, ext_data[4 : 4 + key_len]
+    return None
+
+
+def _decrypt_encrypted_extensions(
+    sock: socket.socket,
+    client_hello_rec: bytes,
+    server_hello_rec: bytes,
+    client_priv: x25519.X25519PrivateKey,
+) -> bytes | None:
+    sh_hs = server_hello_rec[5:]
+    ks_info = _extract_server_hello_key_share(sh_hs)
+    if ks_info is None:
+        return None
+    cipher_id, group_id, server_pub = ks_info
+    if group_id != 0x001D or len(server_pub) != 32 or cipher_id not in {0x1301, 0x1302, 0x1303}:
+        return None
+
+    shared_secret = client_priv.exchange(x25519.X25519PublicKey.from_public_bytes(server_pub))
+    hash_alg: hashes.HashAlgorithm = hashes.SHA384() if cipher_id == 0x1302 else hashes.SHA256()
+    digest_len = hash_alg.digest_size
+    key_len = 32 if cipher_id in {0x1302, 0x1303} else 16
+
+    empty_digest = hashes.Hash(hash_alg).finalize()
+    th = hashes.Hash(hash_alg)
+    th.update(client_hello_rec[5:] + sh_hs)
+    transcript_hash = th.finalize()
+
+    early_secret = _tls13_hkdf_extract(b"\x00" * digest_len, b"\x00" * digest_len, hash_alg)
+    derived = _tls13_hkdf_expand_label(early_secret, b"derived", empty_digest, digest_len, hash_alg)
+    hs_secret = _tls13_hkdf_extract(derived, shared_secret, hash_alg)
+    s_hs_traffic = _tls13_hkdf_expand_label(hs_secret, b"s hs traffic", transcript_hash, digest_len, hash_alg)
+    key = _tls13_hkdf_expand_label(s_hs_traffic, b"key", b"", key_len, hash_alg)
+    iv = _tls13_hkdf_expand_label(s_hs_traffic, b"iv", b"", 12, hash_alg)
+    aead: AESGCM | ChaCha20Poly1305 = ChaCha20Poly1305(key) if cipher_id == 0x1303 else AESGCM(key)
+
+    seq = 0
+    hs_buf = bytearray()
+    for _ in range(16):
+        hdr = _recv_exact(sock, 5)
+        if len(hdr) < 5:
+            break
+        ctype, _, rlen = struct.unpack("!BHH", hdr)
+        if rlen > 32768:
+            break
+        rec_body = _recv_exact(sock, rlen)
+        if len(rec_body) < rlen:
+            break
+        if ctype == 20:
+            continue
+        if ctype != 23:
+            break
+        nonce = (int.from_bytes(iv, "big") ^ seq).to_bytes(12, "big")
+        seq += 1
+        try:
+            inner = aead.decrypt(nonce, rec_body, hdr)
+        except InvalidTag:
+            break
+        stripped = inner.rstrip(b"\x00")
+        if not stripped:
+            continue
+        inner_type = stripped[-1]
+        if inner_type != _TLS_HANDSHAKE_CONTENT_TYPE:
+            continue
+        hs_buf.extend(stripped[:-1])
+        pos = 0
+        while pos + 4 <= len(hs_buf):
+            msg_type = hs_buf[pos]
+            msg_len = int.from_bytes(hs_buf[pos + 1 : pos + 4], "big")
+            if pos + 4 + msg_len > len(hs_buf):
+                break
+            msg_body = bytes(hs_buf[pos + 4 : pos + 4 + msg_len])
+            pos += 4 + msg_len
+            if msg_type == 8 and len(msg_body) >= 2:
+                ext_len = struct.unpack("!H", msg_body[:2])[0]
+                return msg_body[2 : 2 + ext_len]
+    return None
 
 
 def _probe_tls13_group_details(
@@ -319,9 +480,17 @@ def _extract_tls_socket_info(tls_sock: ssl.SSLSocket) -> tuple[str, str, str | N
 
 
 def _ssl_handshake(
-    host: str, port: int, timeout: float
+    host: str,
+    port: int,
+    timeout: float,
+    *,
+    insecure: bool = False,
+    ca_bundle: str | None = None,
 ) -> tuple[str, str, str | None, int | None, int | None]:
-    context = ssl.create_default_context()
+    context = ssl.create_default_context(cafile=ca_bundle) if ca_bundle else ssl.create_default_context()
+    if insecure:
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
     with socket.create_connection((host, port), timeout=timeout) as raw_sock:
         raw_sock.settimeout(timeout)
         with context.wrap_socket(raw_sock, server_hostname=host) as tls_sock:
@@ -459,13 +628,41 @@ def _finalize_tls_result(
     )
 
 
+def _probe_mtc_extensions_via_x25519(
+    host: str,
+    port: int,
+    timeout: float,
+    trust_anchor_ids: tuple[bytes, ...],
+) -> tuple[bool, str, tuple[str, ...]]:
+    ch, priv = build_tls13_client_hello_with_key(
+        host,
+        include_trust_anchors=True,
+        trust_anchor_ids=trust_anchor_ids,
+        classical_only_share=True,
+    )
+    with socket.create_connection((host, port), timeout=timeout) as sock:
+        sock.settimeout(timeout)
+        sock.sendall(ch)
+        header = _recv_exact(sock, 5)
+        if len(header) < 5:
+            return False, "none", ()
+        ctype, _, rlen = struct.unpack("!BHH", header)
+        if ctype != _TLS_HANDSHAKE_CONTENT_TYPE or rlen > 32768:
+            return False, "none", ()
+        payload = _recv_exact(sock, rlen)
+        ee_exts = _decrypt_encrypted_extensions(sock, ch, header + payload, priv)
+        if ee_exts is not None:
+            return parse_mtc_server_extensions(ee_exts)
+    return False, "none", ()
+
+
 def _probe_mtc_handshake(
     host: str,
     port: int,
     timeout: float,
     trust_anchor_ids: tuple[bytes, ...] = (),
 ) -> tuple[str, str, str, bool, int, bool, str, tuple[str, ...]]:
-    client_hello = build_tls13_client_hello(
+    client_hello, client_priv = build_tls13_client_hello_with_key(
         host,
         include_trust_anchors=True,
         trust_anchor_ids=trust_anchor_ids,
@@ -488,7 +685,10 @@ def _probe_mtc_handshake(
                 payload = _recv_exact(sock, record_len)
                 record = header + payload
                 tls_ver, group, cipher, is_hrr = parse_server_hello_details(record)
-                if len(payload) >= 42:
+                ee_exts = _decrypt_encrypted_extensions(sock, client_hello, record, client_priv)
+                if ee_exts is not None:
+                    mtc_supported, mtc_mode, parsed_anchors = parse_mtc_server_extensions(ee_exts)
+                elif len(payload) >= 42:
                     pos = 4 + 2 + 32
                     sid_len = payload[pos]
                     pos += 1 + sid_len + 3
@@ -498,6 +698,14 @@ def _probe_mtc_handshake(
                         mtc_supported, mtc_mode, parsed_anchors = parse_mtc_server_extensions(
                             payload[pos : pos + ext_len]
                         )
+
+    if not mtc_supported and tls_ver == "TLSv1.3" and is_pqc_hybrid_group(group):
+        try:
+            mtc_supported, mtc_mode, parsed_anchors = _probe_mtc_extensions_via_x25519(
+                host, port, timeout, trust_anchor_ids
+            )
+        except (OSError, TimeoutError, ValueError):
+            pass
 
     return (
         tls_ver or "TLSv1.2",
@@ -518,6 +726,8 @@ def probe_mtc(
     *,
     cert_sig_alg: str = "ML-DSA-44",
     trust_anchor_ids: tuple[bytes, ...] = (),
+    insecure: bool = False,
+    ca_bundle: str | None = None,
 ) -> TLSProbeResult:
     try:
         (
@@ -540,6 +750,21 @@ def probe_mtc(
         )
         return _build_inconclusive_result(host, port, "tls", client_hello_bytes, exc)
 
+    chain_certs: int | None = None
+    classical_cert_bytes: int | None = None
+    if not mtc_supported:
+        try:
+            hs_kwargs: dict[str, object] = {}
+            if insecure:
+                hs_kwargs["insecure"] = True
+            if ca_bundle is not None:
+                hs_kwargs["ca_bundle"] = ca_bundle
+            raw_hs = _ssl_handshake(host, port, timeout, **hs_kwargs)
+            if len(raw_hs) == 5:
+                chain_certs, classical_cert_bytes = raw_hs[3], raw_hs[4]
+        except (OSError, ssl.SSLError, TimeoutError):
+            pass
+
     return _finalize_tls_result(
         host,
         port,
@@ -550,6 +775,8 @@ def probe_mtc(
         client_hello_bytes=client_hello_bytes,
         is_hrr=is_hrr,
         cert_sig_alg=cert_sig_alg,
+        chain_certs=chain_certs,
+        classical_cert_bytes=classical_cert_bytes,
         mtc_supported=mtc_supported,
         mtc_mode=mtc_mode,
         trust_anchor_ids=parsed_anchors,
@@ -562,10 +789,17 @@ def probe_tls(
     timeout: float = 5.0,
     *,
     cert_sig_alg: str = "ML-DSA-44",
+    insecure: bool = False,
+    ca_bundle: str | None = None,
 ) -> TLSProbeResult:
     client_hello_bytes = len(build_tls13_client_hello(host))
     try:
-        raw_hs = _ssl_handshake(host, port, timeout)
+        hs_kwargs: dict[str, object] = {}
+        if insecure:
+            hs_kwargs["insecure"] = True
+        if ca_bundle is not None:
+            hs_kwargs["ca_bundle"] = ca_bundle
+        raw_hs = _ssl_handshake(host, port, timeout, **hs_kwargs)
     except (OSError, ssl.SSLError, TimeoutError) as exc:
         return _build_inconclusive_result(host, port, "tls", client_hello_bytes, exc)
 
@@ -576,21 +810,22 @@ def probe_tls(
         chain_certs, classical_cert_bytes = None, None
 
     is_hrr = False
-    if tls_version == "TLSv1.3" and not negotiated_group:
+    if tls_version == "TLSv1.3" and not is_pqc_hybrid_group(negotiated_group):
         try:
             raw = _probe_tls13_group(host, port, timeout)
             if len(raw) == 5:
                 raw_ver, raw_group, raw_cipher, is_hrr, client_hello_bytes = raw
             else:
                 raw_ver, raw_group, raw_cipher = raw
+            if raw_ver:
+                tls_version = raw_ver
+            if raw_group:
+                negotiated_group = raw_group
+            if raw_cipher and cipher_suite == "unknown":
+                cipher_suite = raw_cipher
         except (OSError, TimeoutError) as exc:
-            return _build_inconclusive_result(host, port, "tls", client_hello_bytes, exc)
-        if raw_ver:
-            tls_version = raw_ver
-        if raw_group:
-            negotiated_group = raw_group
-        if raw_cipher and cipher_suite == "unknown":
-            cipher_suite = raw_cipher
+            if not negotiated_group:
+                return _build_inconclusive_result(host, port, "tls", client_hello_bytes, exc)
 
     if not negotiated_group:
         negotiated_group = _infer_classical_group(cipher_suite)
@@ -924,37 +1159,43 @@ def probe_pcap(
         if payload:
             flow_key = (src_ip, src_port, dst_ip, dst_port)
             tcp_streams.setdefault(flow_key, bytearray()).extend(payload)
-        for record in _iter_tls_records(payload):
+
+    for (src_ip, src_port, dst_ip, dst_port), stream in tcp_streams.items():
+        for record in _iter_tls_records(bytes(stream)):
             if len(record) < 6:
                 continue
             hs_type = record[5]
             if hs_type == 1:
                 client_hello_sizes[(src_ip, src_port, dst_ip, dst_port)] = len(record)
-            elif hs_type == 2:
-                tls_ver, group, cipher, is_hrr = parse_server_hello_details(record)
-                if cipher is None and tls_ver is None and group is None:
-                    continue
-                resolved_ver = tls_ver or "TLSv1.2"
-                resolved_cipher = cipher or "unknown"
-                resolved_group = group or _infer_classical_group(resolved_cipher)
-                dedup_key = (src_ip, src_port, resolved_group, is_hrr)
-                if dedup_key in seen_endpoints:
-                    continue
-                seen_endpoints.add(dedup_key)
-                ch_len = client_hello_sizes.get((dst_ip, dst_port, src_ip, src_port), 0)
-                results.append(
-                    _finalize_tls_result(
-                        src_ip,
-                        src_port,
-                        resolved_ver,
-                        resolved_group,
-                        resolved_cipher,
-                        protocol="pcap",
-                        client_hello_bytes=ch_len,
-                        is_hrr=is_hrr,
-                        cert_sig_alg=cert_sig_alg,
-                    )
+
+    for (src_ip, src_port, dst_ip, dst_port), stream in tcp_streams.items():
+        for record in _iter_tls_records(bytes(stream)):
+            if len(record) < 6 or record[5] != 2:
+                continue
+            tls_ver, group, cipher, is_hrr = parse_server_hello_details(record)
+            if cipher is None and tls_ver is None and group is None:
+                continue
+            resolved_ver = tls_ver or "TLSv1.2"
+            resolved_cipher = cipher or "unknown"
+            resolved_group = group or _infer_classical_group(resolved_cipher)
+            dedup_key = (src_ip, src_port, resolved_group, is_hrr)
+            if dedup_key in seen_endpoints:
+                continue
+            seen_endpoints.add(dedup_key)
+            ch_len = client_hello_sizes.get((dst_ip, dst_port, src_ip, src_port), 0)
+            results.append(
+                _finalize_tls_result(
+                    src_ip,
+                    src_port,
+                    resolved_ver,
+                    resolved_group,
+                    resolved_cipher,
+                    protocol="pcap",
+                    client_hello_bytes=ch_len,
+                    is_hrr=is_hrr,
+                    cert_sig_alg=cert_sig_alg,
                 )
+            )
 
     ssh_parsed: dict[tuple[str, int, str, int], tuple[str | None, list[str]]] = {}
     for flow, stream in tcp_streams.items():
@@ -1056,6 +1297,8 @@ def probe_targets(
     cert_sig_alg: str | None = None,
     starttls_mode: str = "smtp",
     max_workers: int = 16,
+    insecure: bool = False,
+    ca_bundle: str | None = None,
     tls_probe_fn: Callable[..., TLSProbeResult] = probe_tls,
     ssh_probe_fn: Callable[..., TLSProbeResult] = probe_ssh,
     starttls_probe_fn: Callable[..., TLSProbeResult] = probe_starttls,
@@ -1065,7 +1308,14 @@ def probe_targets(
     if not targets:
         return []
 
-    extra_kwargs = {"cert_sig_alg": cert_sig_alg} if cert_sig_alg is not None else {}
+    extra_kwargs: dict[str, object] = {}
+    if cert_sig_alg is not None:
+        extra_kwargs["cert_sig_alg"] = cert_sig_alg
+    tls_extra_kwargs: dict[str, object] = dict(extra_kwargs)
+    if insecure:
+        tls_extra_kwargs["insecure"] = True
+    if ca_bundle is not None:
+        tls_extra_kwargs["ca_bundle"] = ca_bundle
 
     def _run_target(item: tuple[str, int, str]) -> TLSProbeResult:
         host, port, proto = item
@@ -1084,7 +1334,7 @@ def probe_targets(
             host,
             port=port,
             timeout=timeout,
-            **extra_kwargs,
+            **tls_extra_kwargs,
         )
 
     if len(targets) == 1 or max_workers == 1:
