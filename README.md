@@ -10,7 +10,7 @@ PQGuard inventories quantum-vulnerable primitives across source repositories, ve
 
 ## Architecture
 
-See [docs/architecture.md](docs/architecture.md) for file-by-file internals and [ROADMAP.md](ROADMAP.md) for the release roadmap (`v0.8.0` shipped, `v1.0.0` next).
+See [docs/architecture.md](docs/architecture.md) for file-by-file internals and [ROADMAP.md](ROADMAP.md) for the release roadmap (`v0.9.0` pre-release shipped, `v1.0.0` next).
 
 ```mermaid
 flowchart LR
@@ -30,7 +30,7 @@ flowchart LR
 |:--- |:--- |:--- |:--- |
 | `scanner` | `src/pqguard/scanner.py`, `cbom.py`, `rules.py`, `policy.py`, `sarif.py` | Scans Python, C/C++, Rust, Go, JS/TS, Java, X.509/PKCS#12 certs, `sshd_config`/`java.security`, Docker/OCI layers, manifests, and IaC TLS configs with HNDL scoring and OPA/Rego policy export. | CycloneDX 1.6/1.7 CBOM, SARIF v2.1.0, Rego |
 | `prober` | `src/pqguard/prober.py`, `sarif.py`, `policy.py` | Concurrently probes TLS 1.3 (MTU/HRR, MTC/PLANTS `0xCA34`, live `get_verified_chain()` cert-chain sizing), SSH, STARTTLS, passive TLS/SSH PCAP/PCAPNG captures, and Nmap XML targets with `--fail-on` CI gates. | SARIF v2.1.0, JSON, CSV, HTML |
-| `migrator` | `src/pqguard/migrator.py` | Plans and applies `direct` or `crypto-agile` patches with `UNKNOWN` abstention, reversible `--verify` rollback, and ABI/buffer warnings. | Unified diff / JSON plan |
+| `migrator` | `src/pqguard/migrator.py`, `crypto_agile.py` | Plans and applies `direct` or `crypto-agile` patches with runtime OpenSSL 3.5+/liboqs helper, `UNKNOWN` abstention, and reversible `--verify` rollback. | Unified diff / JSON plan |
 | `dashboard` | `src/pqguard/dashboard.py`, `cli.py` | Aggregates CBOM, probe, and migration data into an HTTP REST API (history, owners, burndown) and HTML report. | Live web UI / REST / HTML |
 | `fleet` | `src/pqguard/fleet.py`, `cli.py` | Aggregates CBOMs and SARIF reports across multiple repositories and generates baseline-diffed PR comments (`fleet`, `pr-comment`). | JSON, Markdown, HTML |
 | `audit` | `src/pqguard/kms_audit.py`, `cli.py` | Audits cloud KMS/HSM PQC readiness (AWS, GCP, Azure, Vault, PKCS#11), firmware roots, and IaC TLS drift (`audit`). | JSON, Markdown |
@@ -72,6 +72,7 @@ pqguard scan . --exposure public --data-lifetime-years 15 --baseline cbom-baseli
 
 ```bash
 pqguard probe pq.cloudflareresearch.com:443 github.com:443 --workers 8 --check-mtc --fail-on high --format sarif -o probe.sarif
+pqguard probe internal.corp.local:443 --ca-bundle ./corp-ca.pem --format json
 pqguard probe --targets-file targets.txt --format csv -o probe.csv
 pqguard probe example.com:22 --protocol ssh
 pqguard probe mail.example.com:587 --protocol starttls --starttls-mode smtp
@@ -90,7 +91,7 @@ pqguard audit . --inventory kms-inventory.json --host api.example.com:443 --fail
 ### GitHub Action (`action.yml`)
 
 ```yaml
-- uses: rk-g1t/pqguard@v0.8.0
+- uses: rk-g1t/pqguard@v0.9.0
   with:
     command: scan
     path: .

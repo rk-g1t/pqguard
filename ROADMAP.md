@@ -1,6 +1,6 @@
 # PQGuard Security and Migration Roadmap
 
-Baseline: `v0.8.0` (`pqguard` CLI, 8-language AST and tree-sitter CBOM/SARIF scanner with X.509/PKCS#12, `sshd_config`/`java.security`, and Docker/OCI layer inspection, HNDL risk engine, CycloneDX 1.6 and 1.7 CBOM, fail-closed OPA/Rego policy export, concurrent TLS/SSH/STARTTLS and IETF PLANTS MTC probing plus passive TLS/SSH PCAP/Nmap probing with `--fail-on` gates and SARIF/JSON/CSV/HTML exports, crypto-agile auto-migrator with reversible `--verify` loop, multi-repo fleet aggregation and PR bot, cloud KMS/HSM and IaC TLS drift audits, local dashboard REST API, Apache-2.0 `LICENSE`, reusable `action.yml`, cross-OS + Docker CI, and GitHub/PyPI release automation).
+Baseline: `v0.9.0` (`pqguard` CLI, 8-language AST and tree-sitter CBOM/SARIF scanner with `Ed25519`/`Ed448` source rules, positive PQC inventory, X.509/PKCS#12 `certificate` assets, `sshd_config`/`java.security`, and Docker/OCI layer inspection, HNDL risk engine, CycloneDX 1.6 and 1.7 CBOM with true `nistQuantumSecurityLevel`, fail-closed OPA/Rego policy export, concurrent TLS/SSH/STARTTLS and IETF PLANTS `EncryptedExtensions` MTC probing with `--insecure`/`--ca-bundle`, TCP-reassembled TLS/SSH PCAP and Nmap probing with `--fail-on` gates, runnable `crypto_agile` auto-migrator with reversible `--verify` loop, multi-repo fleet aggregation and PR bot, cloud KMS/HSM and IaC TLS drift audits, local dashboard REST API, Apache-2.0 `LICENSE`, expanded `action.yml`, cross-OS + Docker CI, and GitHub/PyPI release automation).
 
 Mission: Help engineering teams discover quantum-vulnerable cryptography across code, configs, and live network endpoints, then migrate to NIST post-quantum standards (FIPS 203 ML-KEM, FIPS 204 ML-DSA, FIPS 205 SLH-DSA) without breaking production middleboxes, exceeding wire budgets, or introducing silent classical fallbacks.
 
@@ -16,8 +16,8 @@ flowchart LR
     v05 --> v06["v0.6.0 (Shipped)<br/>X.509/OCI Scan, Scan SARIF, Live Cert Chain, PCAP SSH"]
     v06 --> v07["v0.7.0 (Shipped)<br/>Concurrent Probing, Probe Gate, LICENSE, Action, CI/Docker"]
     v07 --> v08["v0.8.0 (Shipped)<br/>Multi-Repo Fleet, PR Bot, KMS/HSM Drift, MTC Probing"]
-    v08 --> v09["v0.9.0 (Next)<br/>Protocol, CBOM, Crypto-Agile & Governance Stabilization"]
-    v09 --> v10["v1.0.0 (Target)<br/>Cross-OS Freeze, Frozen Schemas and Governance"]
+    v08 --> v09["v0.9.0 (Shipped)<br/>Protocol, CBOM, Crypto-Agile & Governance Stabilization"]
+    v09 --> v10["v1.0.0 (Next)<br/>Cross-OS Freeze, Frozen Schemas and Governance"]
 ```
 
 ## 1. Competitor & Ecosystem Takeaways
@@ -121,20 +121,20 @@ Goal: Complete all `v1.0.0` governance modules in a staging minor release so sch
 - **KMS, HSM & Root-of-Trust Readiness (`kms_audit.py`, `cli.py`)**: Added `pqguard audit` to evaluate AWS KMS, GCP Cloud KMS, Azure Key Vault, HashiCorp Vault, PKCS#11 inventories, firmware code-signing roots, and live-vs-IaC TLS policy drift.
 - **Merkle Tree Certificate (MTC) Readiness (`prober.py`, `sarif.py`, `policy.py`, `cli.py`)**: Added IETF `PLANTS` `trust_anchors` (`0xCA34`) probing (`probe_mtc`, `--check-mtc`, `PQG-TLS-006`) alongside hybrid TLS 1.3 deployments.
 
-### v0.9.0 (Next): Pre-1.0 Stabilization & Protocol Hardening
+### v0.9.0 (Shipped): Pre-1.0 Stabilization & Protocol Hardening
 Goal: Resolve protocol, CBOM accuracy, runtime migration, and aggregation defects surfaced by competitive benchmarking before freezing `v1.0.0` contracts.
 
 - **Network Prober & Transport Hardening (`prober.py`, `cli.py`)**:
-  - Always probe raw TLS 1.3 PQC key shares (`X25519MLKEM768`) even when local OpenSSL (< 3.5) negotiates classical `X25519`. Add `--insecure` and `--ca-bundle` for internal PKI.
-  - Decrypt TLS 1.3 `EncryptedExtensions` / `Certificate` in `probe_mtc` (or fall back cleanly when handshake secrets are unavailable) so live `trust_anchors` (`0xCA34`) MTC checks are protocol-accurate, and preserve peer certificate chain metrics.
-  - Reassemble TCP streams for TLS handshakes in `probe_pcap` so segmented >1,440 B `ClientHello` and ML-DSA `Certificate` messages are parsed intact.
-- **CBOM Accuracy, Positive PQC & Ed25519 Discovery (`cbom.py`, `scanner.py`, `rules.py`)**:
-  - Populate true `nistQuantumSecurityLevel` values in CycloneDX CBOMs (instead of `0`), emit `certificate` assets for X.509/PKCS#12 artifacts, detect positive PQC usage (OpenSSL 3.5+, Go `crypto/mlkem`, Java 24 `KEM`/ML-DSA), and add `Ed25519`/`Ed448`/`EdDSA` detection across AST and tree-sitter scanners.
+  - Updated `probe_tls` to always probe raw TLS 1.3 PQC key shares (`X25519MLKEM768`) even when local OpenSSL (< 3.5) negotiates classical `X25519`, and added `--insecure` and `--ca-bundle` for internal PKI.
+  - Added TLS 1.3 `EncryptedExtensions` AEAD decryption in `probe_mtc` for live `trust_anchors` (`0xCA34`) MTC probing and preserved peer certificate chain metrics.
+  - Reassembled TCP streams for TLS handshakes in `probe_pcap` so segmented >1,440 B `ClientHello` and `ServerHello` messages are parsed intact.
+- **CBOM Accuracy, Positive PQC & Ed25519 Discovery (`cbom.py`, `scanner.py`, `rules.py`, `policy.py`)**:
+  - Populated true `nistQuantumSecurityLevel` and `parameterSetIdentifier` values in CycloneDX CBOMs, emitted `certificate` assets for X.509/PKCS#12 artifacts, added `include_pqc=True` positive PQC detection (`ML-KEM`, `ML-DSA`, `SLH-DSA`, OpenSSL 3.5+, Go `crypto/mlkem`, Java 24 `KEM`/BouncyCastle), and added `Ed25519`/`Ed448` (`EdDSA`) rules across all 6 source languages.
 - **Runnable Crypto-Agile Runtime, Audit Fixes & Docs Sync (`migrator.py`, `crypto_agile.py`, `fleet.py`, `kms_audit.py`, `action.yml`, `docs/architecture.md`)**:
-  - Ship a working runtime helper for `--mode crypto-agile` Python output and insert required imports so `--apply --verify` produces runnable code.
-  - Prevent `fleet.py` from double-counting `PQG-TLS-005`/`PQG-TLS-006` endpoints, ensure `kms_audit.py` reports IaC legacy policies even when live observations are present, expand `action.yml` to cover `fleet`/`pr-comment`/`audit`, and sync `docs/architecture.md` with `v0.9.0`.
+  - Shipped `pqguard.crypto_agile` (`create_kem`, `create_sig`) and automatic import insertion for `--mode crypto-agile` Python migrations.
+  - Fixed `PQG-TLS-006` MTC double-counting in `fleet.py`, fixed `TLSv1.3` regex lookahead and legacy IaC drift suppression in `kms_audit.py`, expanded `action.yml` to cover `fleet`/`pr-comment`/`audit`, and synced `docs/architecture.md` to `v0.9.0`.
 
-### v1.0.0 (Target): Continuous PQC Governance & Production Readiness
+### v1.0.0 (Next): Continuous PQC Governance & Production Readiness
 Goal: Declare SemVer stability with frozen CBOM/SARIF/REST schemas, cross-OS release artifacts, and full enterprise verification ahead of 2027 confidentiality and 2029 authentication regulatory milestones.
 
 ```mermaid
