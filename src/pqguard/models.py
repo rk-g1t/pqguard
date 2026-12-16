@@ -208,6 +208,38 @@ class DashboardSummary:
 
 
 @dataclass(frozen=True)
+class FleetRepoSummary:
+    repo: str
+    owner: str
+    service: str
+    quantum_risk_score: float
+    total_findings: int
+    critical_findings: int
+    high_findings: int
+    algorithms: dict[str, int] = field(default_factory=dict)
+    probe_endpoints: int = 0
+    pqc_hybrid_endpoints: int = 0
+    classical_fallback_endpoints: int = 0
+    inconclusive_endpoints: int = 0
+    cert_bloat_endpoints: int = 0
+
+
+@dataclass
+class FleetReport:
+    generated_at: str
+    repos: list[FleetRepoSummary] = field(default_factory=list)
+    total_repos: int = 0
+    total_findings: int = 0
+    average_risk_score: float = 0.0
+    max_risk_score: float = 0.0
+    total_probe_endpoints: int = 0
+    pqc_ready_endpoints: int = 0
+    classical_fallback_endpoints: int = 0
+    algorithms_by_count: dict[str, int] = field(default_factory=dict)
+    owners: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class KMSFinding:
     provider: str
     resource_id: str
