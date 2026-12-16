@@ -9,6 +9,18 @@ from pqguard.dashboard import (
     serve_dashboard,
     write_html_report,
 )
+from pqguard.fleet import (
+    aggregate_fleet,
+    build_pr_bot_payload,
+    format_fleet_report,
+    post_pr_comment,
+    render_pr_comment,
+)
+from pqguard.kms_audit import (
+    audit_meets_fail_threshold,
+    format_kms_audit_report,
+    run_kms_audit,
+)
 from pqguard.migrator import build_migration, plan_to_dict
 from pqguard.models import ExposureLevel
 from pqguard.policy import (
@@ -278,6 +290,113 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Explain an algorithm or probe rule ID with PQC migration and byte-size guidance.",
     )
     explain_parser.add_argument("rule_id", help="Algorithm or rule ID (e.g. RSA, PQG-TLS-001).")
+
+    fleet_parser = subparsers.add_parser(
+        "fleet",
+        help="Aggregate CBOMs, SARIF reports, and live/manifest telemetry across multiple repositories.",
+    )
+    fleet_parser.add_argument(
+        "inputs",
+        nargs="*",
+        help="CBOM JSON, SARIF files, or directories of reports to aggregate.",
+    )
+    fleet_parser.add_argument(
+        "--manifest",
+        help="Path to a fleet.json manifest mapping repos, owners, reports, and endpoints.",
+    )
+    fleet_parser.add_argument(
+        "--format",
+        choices=["json", "markdown", "html"],
+        default="json",
+        help="Output format (default: json).",
+    )
+    fleet_parser.add_argument(
+        "--fail-on-score",
+        type=float,
+        default=None,
+        help="Exit with code 2 if fleet max HNDL risk score meets or exceeds this threshold.",
+    )
+    fleet_parser.add_argument(
+        "-o",
+        "--output",
+        help="Write fleet report output to file instead of stdout.",
+    )
+
+    pr_parser = subparsers.add_parser(
+        "pr-comment",
+        help="Generate or post an automated PQC PR summary comment with baseline diffing.",
+    )
+    pr_parser.add_argument("path", help="Target repository path to scan.")
+    pr_parser.add_argument(
+        "--baseline",
+        help="Optional baseline CycloneDX CBOM JSON file for PR delta calculation.",
+    )
+    pr_parser.add_argument(
+        "--fail-on",
+        choices=["critical", "high", "medium", "low", "any"],
+        help="Exit with code 2 if findings meet or exceed this threshold.",
+    )
+    pr_parser.add_argument(
+        "--format",
+        choices=["markdown", "json"],
+        default="markdown",
+        help="Output format (default: markdown).",
+    )
+    pr_parser.add_argument(
+        "--pr",
+        help="GitHub PR number to post the comment to via gh CLI.",
+    )
+    pr_parser.add_argument(
+        "--repo",
+        help="Optional owner/repo slug passed to gh pr comment.",
+    )
+    pr_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print or write comment without invoking gh CLI.",
+    )
+    pr_parser.add_argument(
+        "-o",
+        "--output",
+        help="Write PR comment output to file instead of stdout.",
+    )
+
+    audit_parser = subparsers.add_parser(
+        "audit",
+        help="Audit cloud KMS/HSM PQC capabilities, firmware roots, and IaC TLS policy drift.",
+    )
+    audit_parser.add_argument("path", help="Target repository or IaC directory to audit.")
+    audit_parser.add_argument(
+        "--inventory",
+        help="Optional JSON inventory of AWS KMS, GCP KMS, Azure Key Vault, Vault, and PKCS#11 resources.",
+    )
+    audit_parser.add_argument(
+        "--probe-report",
+        help="Optional probe SARIF/JSON file to compare against declared IaC TLS policy.",
+    )
+    audit_parser.add_argument(
+        "--host",
+        action="append",
+        dest="hosts",
+        default=[],
+        help="Live TLS host[:port] to compare against declared IaC TLS policy (repeatable).",
+    )
+    audit_parser.add_argument(
+        "--format",
+        choices=["json", "markdown"],
+        default="json",
+        help="Output format (default: json).",
+    )
+    audit_parser.add_argument(
+        "--fail-on",
+        choices=["critical", "high", "medium", "low", "any"],
+        help="Exit with code 2 if any vulnerable KMS resource or IaC drift meets or exceeds this threshold.",
+    )
+    audit_parser.add_argument(
+        "-o",
+        "--output",
+        help="Write audit output to file instead of stdout.",
+    )
     return parser
 
 
@@ -490,6 +609,70 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
+    if args.command == "fleet":
+        if not args.inputs and not args.manifest:
+            print("Error: inputs or --manifest is required.", file=sys.stderr)
+            return 1
+        try:
+            report = aggregate_fleet(args.inputs, manifest_path=args.manifest)
+        except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+            print(f"Error aggregating fleet: {exc}", file=sys.stderr)
+            return 1
+        _write_output(format_fleet_report(report, args.format), args.output)
+        if args.fail_on_score is not None and report.max_risk_score >= args.fail_on_score:
+            return 2
+        return 0
+
+    if args.command == "pr-comment":
+        target = Path(args.path)
+        if not target.exists():
+            print(f"Error: path not found: {args.path}", file=sys.stderr)
+            return 1
+        try:
+            findings = scan_path(target)
+            payload = build_pr_bot_payload(
+                target.as_posix(),
+                findings,
+                baseline_file=args.baseline,
+                fail_on=args.fail_on,
+            )
+        except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+            print(f"Error generating PR comment: {exc}", file=sys.stderr)
+            return 1
+
+        rendered = (
+            json.dumps(payload, indent=2)
+            if args.format == "json"
+            else render_pr_comment(payload)
+        )
+        _write_output(rendered, args.output)
+        if args.pr and not args.dry_run:
+            post_rc = post_pr_comment(args.pr, render_pr_comment(payload), repo=args.repo)
+            if post_rc != 0:
+                return post_rc
+        if not payload["gate_passed"]:
+            return 2
+        return 0
+
+    if args.command == "audit":
+        target = Path(args.path)
+        if not target.exists():
+            print(f"Error: path not found: {args.path}", file=sys.stderr)
+            return 1
+        try:
+            report = run_kms_audit(
+                target,
+                inventory_path=args.inventory,
+                probe_report_path=args.probe_report,
+                hosts=args.hosts or None,
+            )
+        except (FileNotFoundError, ValueError, json.JSONDecodeError, OSError) as exc:
+            print(f"Error running KMS/IaC audit: {exc}", file=sys.stderr)
+            return 1
+        _write_output(format_kms_audit_report(report, args.format), args.output)
+        if audit_meets_fail_threshold(report, args.fail_on):
+            return 2
+        return 0
     return 1
 
 
