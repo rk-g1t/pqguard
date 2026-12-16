@@ -1,6 +1,6 @@
 # PQGuard Security and Migration Roadmap
 
-Baseline: `v0.7.0` (`pqguard` CLI, 8-language AST and tree-sitter CBOM/SARIF scanner with X.509/PKCS#12, `sshd_config`/`java.security`, and Docker/OCI layer inspection, HNDL risk engine, CycloneDX 1.6 and 1.7 CBOM, fail-closed OPA/Rego policy export, concurrent TLS/SSH/STARTTLS and passive TLS/SSH PCAP/Nmap probing with `--fail-on` gates and SARIF/JSON/CSV/HTML exports, crypto-agile auto-migrator with reversible `--verify` loop, local dashboard REST API, Apache-2.0 `LICENSE`, reusable `action.yml`, cross-OS + Docker CI, and PyPI release automation).
+Baseline: `v0.8.0` (`pqguard` CLI, 8-language AST and tree-sitter CBOM/SARIF scanner with X.509/PKCS#12, `sshd_config`/`java.security`, and Docker/OCI layer inspection, HNDL risk engine, CycloneDX 1.6 and 1.7 CBOM, fail-closed OPA/Rego policy export, concurrent TLS/SSH/STARTTLS and IETF PLANTS MTC probing plus passive TLS/SSH PCAP/Nmap probing with `--fail-on` gates and SARIF/JSON/CSV/HTML exports, crypto-agile auto-migrator with reversible `--verify` loop, multi-repo fleet aggregation and PR bot, cloud KMS/HSM and IaC TLS drift audits, local dashboard REST API, Apache-2.0 `LICENSE`, reusable `action.yml`, cross-OS + Docker CI, and GitHub/PyPI release automation).
 
 Mission: Help engineering teams discover quantum-vulnerable cryptography across code, configs, and live network endpoints, then migrate to NIST post-quantum standards (FIPS 203 ML-KEM, FIPS 204 ML-DSA, FIPS 205 SLH-DSA) without breaking production middleboxes, exceeding wire budgets, or introducing silent classical fallbacks.
 
@@ -15,8 +15,8 @@ flowchart LR
     v04 --> v05["v0.5.0 (Shipped)<br/>Crypto-Agile Wrappers, Post-Apply Test Loop, Dashboard API"]
     v05 --> v06["v0.6.0 (Shipped)<br/>X.509/OCI Scan, Scan SARIF, Live Cert Chain, PCAP SSH"]
     v06 --> v07["v0.7.0 (Shipped)<br/>Concurrent Probing, Probe Gate, LICENSE, Action, CI/Docker"]
-    v07 --> v08["v0.8.0 (Next)<br/>Multi-Repo Fleet, PR Bot, KMS/HSM Drift, MTC Probing"]
-    v08 --> v10["v1.0.0 (Target)<br/>Cross-OS Freeze, Frozen Schemas and Governance"]
+    v07 --> v08["v0.8.0 (Shipped)<br/>Multi-Repo Fleet, PR Bot, KMS/HSM Drift, MTC Probing"]
+    v08 --> v10["v1.0.0 (Next)<br/>Cross-OS Freeze, Frozen Schemas and Governance"]
 ```
 
 ## 1. Competitor & Ecosystem Takeaways
@@ -113,14 +113,14 @@ Goal: Match production distribution, cross-platform verification, and bulk probi
 - **OSS & Release Hygiene (`LICENSE`, `action.yml`, `.github/workflows/ci.yml`, `Dockerfile`)**:
   - Add an explicit `LICENSE` file, a reusable GitHub Action (`action.yml`, matching `cbomkit-action`), Windows/macOS CI matrix runs, automated `Dockerfile` build verification with all 8 language grammars, and PyPI release automation.
 
-### v0.8.0 (Next): Enterprise Fleet & Governance Pre-Release
+### v0.8.0 (Shipped): Enterprise Fleet & Governance Pre-Release
 Goal: Complete all `v1.0.0` governance modules in a staging minor release so schemas and APIs can stabilize before `v1.0.0`.
 
-- **Multi-Repo & Fleet Orchestration**: Aggregate CBOMs, SARIF probes, and burndown telemetry across multiple Git repositories, clusters, and load balancers into unified compliance dashboards and automated PR bots.
-- **KMS, HSM & Root-of-Trust Readiness**: Audit cloud KMS/HSM PQC algorithm capabilities (AWS KMS, GCP Cloud KMS, Azure Key Vault, HashiCorp Vault, PKCS#11), IaC TLS policy drift, and firmware/code-signing roots of trust.
-- **Merkle Tree Certificate (MTC) Readiness**: Probe and track emerging MTC / IETF `PLANTS` certificate mechanisms alongside hybrid TLS 1.3 deployments.
+- **Multi-Repo & Fleet Orchestration (`fleet.py`, `cli.py`)**: Added `pqguard fleet` (aggregating CBOMs, SARIF probes, and `fleet.json` manifests into JSON/Markdown/HTML with `--fail-on-score`) and `pqguard pr-comment` (baseline-diffed PR summaries and `gh` comment posting).
+- **KMS, HSM & Root-of-Trust Readiness (`kms_audit.py`, `cli.py`)**: Added `pqguard audit` to evaluate AWS KMS, GCP Cloud KMS, Azure Key Vault, HashiCorp Vault, PKCS#11 inventories, firmware code-signing roots, and live-vs-IaC TLS policy drift.
+- **Merkle Tree Certificate (MTC) Readiness (`prober.py`, `sarif.py`, `policy.py`, `cli.py`)**: Added IETF `PLANTS` `trust_anchors` (`0xCA34`) probing (`probe_mtc`, `--check-mtc`, `PQG-TLS-006`) alongside hybrid TLS 1.3 deployments.
 
-### v1.0.0 (Target): Continuous PQC Governance & Production Readiness
+### v1.0.0 (Next): Continuous PQC Governance & Production Readiness
 Goal: Declare SemVer stability with frozen CBOM/SARIF/REST schemas, cross-OS release artifacts, and full enterprise verification ahead of 2027 confidentiality and 2029 authentication regulatory milestones.
 
 ```mermaid
