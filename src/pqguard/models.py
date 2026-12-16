@@ -123,6 +123,9 @@ class TLSProbeResult:
     estimated_pqc_cert_chain_bytes: int = 0
     cert_chain_bloat_risk: bool = False
     signature_algorithm: str = "unknown"
+    mtc_supported: bool = False
+    mtc_mode: str = "none"
+    trust_anchor_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.status is None:

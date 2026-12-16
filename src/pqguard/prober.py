@@ -27,6 +27,8 @@ _EXT_SIGNATURE_ALGORITHMS = 0x000D
 _EXT_SUPPORTED_VERSIONS = 0x002B
 _EXT_PSK_KEY_EXCHANGE_MODES = 0x002D
 _EXT_KEY_SHARE = 0x0033
+_EXT_SERVER_CERT_TYPE = 0x0014
+EXT_TRUST_ANCHORS = 0xCA34
 
 NAMED_GROUPS: dict[int, str] = {
     0x11EC: "X25519MLKEM768",
@@ -103,7 +105,12 @@ def _encode_extension(ext_type: int, payload: bytes) -> bytes:
     return struct.pack("!HH", ext_type, len(payload)) + payload
 
 
-def build_tls13_client_hello(host: str) -> bytes:
+def build_tls13_client_hello(
+    host: str,
+    *,
+    include_trust_anchors: bool = False,
+    trust_anchor_ids: tuple[bytes, ...] = (),
+) -> bytes:
     sni_bytes = host.encode("ascii")
     sni_entry = struct.pack("!BH", 0, len(sni_bytes)) + sni_bytes
     ext_sni = _encode_extension(_EXT_SERVER_NAME, struct.pack("!H", len(sni_entry)) + sni_entry)
@@ -130,6 +137,13 @@ def build_tls13_client_hello(host: str) -> bytes:
     ext_key_share = _encode_extension(_EXT_KEY_SHARE, struct.pack("!H", len(shares_payload)) + shares_payload)
 
     extensions = ext_sni + ext_versions + ext_groups + ext_sig_algs + ext_psk_modes + ext_key_share
+    if include_trust_anchors:
+        entries = b"".join(
+            struct.pack("!B", len(aid)) + aid for aid in trust_anchor_ids if len(aid) <= 255
+        )
+        extensions += _encode_extension(
+            EXT_TRUST_ANCHORS, struct.pack("!H", len(entries)) + entries
+        )
     ciphers = struct.pack("!HHH", 0x1302, 0x1301, 0x1303)
 
     body = (
@@ -145,6 +159,46 @@ def build_tls13_client_hello(host: str) -> bytes:
     )
     handshake = struct.pack("!B", 1) + len(body).to_bytes(3, "big") + body
     return struct.pack("!BHH", _TLS_HANDSHAKE_CONTENT_TYPE, 0x0301, len(handshake)) + handshake
+
+
+def parse_trust_anchors_extension(ext_data: bytes) -> tuple[str, ...]:
+    if len(ext_data) < 2:
+        return ()
+    list_len = struct.unpack("!H", ext_data[:2])[0]
+    pos = 2
+    end = min(2 + list_len, len(ext_data))
+    ids: list[str] = []
+    while pos < end:
+        id_len = ext_data[pos]
+        pos += 1
+        if id_len == 0 or pos + id_len > end:
+            break
+        ids.append(f"ta:{ext_data[pos : pos + id_len].hex()}")
+        pos += id_len
+    return tuple(ids)
+
+
+def parse_mtc_server_extensions(extensions_bytes: bytes) -> tuple[bool, str, tuple[str, ...]]:
+    pos = 0
+    mtc_supported = False
+    mtc_mode = "none"
+    anchor_ids: tuple[str, ...] = ()
+    while pos + 4 <= len(extensions_bytes):
+        ext_type, length = struct.unpack("!HH", extensions_bytes[pos : pos + 4])
+        pos += 4
+        ext_data = extensions_bytes[pos : pos + length]
+        pos += length
+        if len(ext_data) < length:
+            break
+        if ext_type == EXT_TRUST_ANCHORS:
+            mtc_supported = True
+            anchor_ids = parse_trust_anchors_extension(ext_data)
+            mtc_mode = "landmark_relative" if anchor_ids else "trust_anchors_advertised"
+        elif ext_type == _EXT_SERVER_CERT_TYPE and length >= 1 and ext_data[0] in {2, 3}:
+            mtc_supported = True
+            if mtc_mode == "none":
+                mtc_mode = "standalone"
+    return mtc_supported, mtc_mode, anchor_ids
 
 
 def parse_server_hello_details(record: bytes) -> tuple[str | None, str | None, str | None, bool]:
@@ -352,6 +406,9 @@ def _finalize_tls_result(
     cert_sig_alg: str = "ML-DSA-44",
     chain_certs: int | None = None,
     classical_cert_bytes: int | None = None,
+    mtc_supported: bool = False,
+    mtc_mode: str = "none",
+    trust_anchor_ids: tuple[str, ...] = (),
 ) -> TLSProbeResult:
     is_tls13 = tls_version == "TLSv1.3"
     pqc_hybrid_supported = is_tls13 and is_pqc_hybrid_group(negotiated_group)
@@ -362,6 +419,7 @@ def _finalize_tls_result(
         pqc_algorithm=cert_sig_alg,
         classical_bytes=classical_cert_bytes,
     )
+    bloat_risk = False if mtc_supported else cert_budget.bloat_risk
 
     if pqc_hybrid_supported:
         severity = ProbeSeverity.NONE
@@ -393,8 +451,108 @@ def _finalize_tls_result(
         supported_groups=supported_groups,
         classical_cert_chain_bytes=cert_budget.classical_bytes,
         estimated_pqc_cert_chain_bytes=cert_budget.estimated_pqc_bytes,
-        cert_chain_bloat_risk=cert_budget.bloat_risk,
+        cert_chain_bloat_risk=bloat_risk,
         signature_algorithm=cert_budget.signature_algorithm,
+        mtc_supported=mtc_supported,
+        mtc_mode=mtc_mode,
+        trust_anchor_ids=trust_anchor_ids,
+    )
+
+
+def _probe_mtc_handshake(
+    host: str,
+    port: int,
+    timeout: float,
+    trust_anchor_ids: tuple[bytes, ...] = (),
+) -> tuple[str, str, str, bool, int, bool, str, tuple[str, ...]]:
+    client_hello = build_tls13_client_hello(
+        host,
+        include_trust_anchors=True,
+        trust_anchor_ids=trust_anchor_ids,
+    )
+    tls_ver: str | None = None
+    group: str | None = None
+    cipher: str | None = None
+    is_hrr = False
+    mtc_supported = False
+    mtc_mode = "none"
+    parsed_anchors: tuple[str, ...] = ()
+
+    with socket.create_connection((host, port), timeout=timeout) as sock:
+        sock.settimeout(timeout)
+        sock.sendall(client_hello)
+        header = _recv_exact(sock, 5)
+        if len(header) == 5:
+            content_type, _, record_len = struct.unpack("!BHH", header)
+            if content_type == _TLS_HANDSHAKE_CONTENT_TYPE and record_len <= 32768:
+                payload = _recv_exact(sock, record_len)
+                record = header + payload
+                tls_ver, group, cipher, is_hrr = parse_server_hello_details(record)
+                if len(payload) >= 42:
+                    pos = 4 + 2 + 32
+                    sid_len = payload[pos]
+                    pos += 1 + sid_len + 3
+                    if pos + 2 <= len(payload):
+                        ext_len = struct.unpack("!H", payload[pos : pos + 2])[0]
+                        pos += 2
+                        mtc_supported, mtc_mode, parsed_anchors = parse_mtc_server_extensions(
+                            payload[pos : pos + ext_len]
+                        )
+
+    return (
+        tls_ver or "TLSv1.2",
+        group or _infer_classical_group(cipher or "unknown"),
+        cipher or "unknown",
+        is_hrr,
+        len(client_hello),
+        mtc_supported,
+        mtc_mode,
+        parsed_anchors,
+    )
+
+
+def probe_mtc(
+    host: str,
+    port: int = 443,
+    timeout: float = 5.0,
+    *,
+    cert_sig_alg: str = "ML-DSA-44",
+    trust_anchor_ids: tuple[bytes, ...] = (),
+) -> TLSProbeResult:
+    try:
+        (
+            tls_version,
+            negotiated_group,
+            cipher_suite,
+            is_hrr,
+            client_hello_bytes,
+            mtc_supported,
+            mtc_mode,
+            parsed_anchors,
+        ) = _probe_mtc_handshake(host, port, timeout, trust_anchor_ids=trust_anchor_ids)
+    except (OSError, TimeoutError, ValueError) as exc:
+        client_hello_bytes = len(
+            build_tls13_client_hello(
+                host,
+                include_trust_anchors=True,
+                trust_anchor_ids=trust_anchor_ids,
+            )
+        )
+        return _build_inconclusive_result(host, port, "tls", client_hello_bytes, exc)
+
+    return _finalize_tls_result(
+        host,
+        port,
+        tls_version,
+        negotiated_group,
+        cipher_suite,
+        protocol="tls",
+        client_hello_bytes=client_hello_bytes,
+        is_hrr=is_hrr,
+        cert_sig_alg=cert_sig_alg,
+        mtc_supported=mtc_supported,
+        mtc_mode=mtc_mode,
+        trust_anchor_ids=parsed_anchors,
     )
 
 

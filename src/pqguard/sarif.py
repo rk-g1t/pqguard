@@ -114,6 +114,24 @@ _RULES: list[dict[str, Any]] = [
         },
     },
     {
+        "id": "PQG-TLS-006",
+        "name": "MerkleTreeCertificateSupported",
+        "shortDescription": {
+            "text": "Endpoint advertises Merkle Tree Certificate (MTC / PLANTS) trust_anchors support."
+        },
+        "fullDescription": {
+            "text": "The endpoint supports IETF PLANTS Merkle Tree Certificates via the trust_anchors TLS extension (0xCA34), avoiding multi-kilobyte ML-DSA certificate chain bloat."
+        },
+        "help": {
+            "text": "Keep landmark checkpoints updated and continue monitoring hybrid PQC key exchange.",
+        },
+        "defaultConfiguration": {"level": "note"},
+        "properties": {
+            "tags": ["security", "cryptography", "post-quantum", "tls", "mtc"],
+            "security-severity": "0.0",
+        },
+    },
+    {
         "id": "PQG-SSH-001",
         "name": "ClassicalSSHKexFallback",
         "shortDescription": {
@@ -353,6 +371,9 @@ def build_sarif_report(target: str, results: list[TLSProbeResult]) -> SARIFRepor
             "estimated_pqc_cert_chain_bytes": result.estimated_pqc_cert_chain_bytes,
             "cert_chain_bloat_risk": result.cert_chain_bloat_risk,
             "signature_algorithm": result.signature_algorithm,
+            "mtc_supported": result.mtc_supported,
+            "mtc_mode": result.mtc_mode,
+            "trust_anchor_ids": list(result.trust_anchor_ids),
         }
         if result.error is not None:
             props["error"] = result.error
@@ -398,6 +419,22 @@ def build_sarif_report(target: str, results: list[TLSProbeResult]) -> SARIFRepor
                     "properties": props,
                 }
             )
+        if result.mtc_supported and result.status != ProbeStatus.INCONCLUSIVE:
+            sarif_results.append(
+                {
+                    "ruleId": "PQG-TLS-006",
+                    "level": "none",
+                    "kind": "pass",
+                    "message": {
+                        "text": (
+                            f"{result.host}:{result.port} advertises PLANTS Merkle Tree Certificate support "
+                            f"(mode={result.mtc_mode})."
+                        )
+                    },
+                    "locations": location_entry,
+                    "properties": props,
+                }
+            )
 
     sarif_json = _build_sarif_document(_RULES, sarif_results)
 
@@ -428,6 +465,9 @@ def _probe_result_to_dict(result: TLSProbeResult) -> dict[str, Any]:
         "estimated_pqc_cert_chain_bytes": result.estimated_pqc_cert_chain_bytes,
         "cert_chain_bloat_risk": result.cert_chain_bloat_risk,
         "signature_algorithm": result.signature_algorithm,
+        "mtc_supported": result.mtc_supported,
+        "mtc_mode": result.mtc_mode,
+        "trust_anchor_ids": list(result.trust_anchor_ids),
         "error": result.error or "",
     }
 

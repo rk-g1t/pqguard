@@ -68,6 +68,11 @@ _TLS_RULE_DOCS: dict[str, tuple[str, str, str]] = {
         "Estimated post-quantum TLS certificate chain exceeds the 10 KB (10,240B) handshake wire budget.",
         "Reduce intermediate chain depth, evaluate ML-DSA-44 vs ML-DSA-65, or adopt Merkle Tree Certificates (MTC).",
     ),
+    "PQG-TLS-006": (
+        "MerkleTreeCertificateSupported (NONE)",
+        "Endpoint advertises IETF PLANTS Merkle Tree Certificate support via TLS trust_anchors (0xCA34).",
+        "No action required; keep landmark checkpoints current for signatureless handshake optimization.",
+    ),
 }
 
 APPROVED_PQC_ALGORITHMS: tuple[str, ...] = (
