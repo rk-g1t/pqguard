@@ -230,7 +230,7 @@ def test_probe_mtc_decrypts_tls13_encrypted_extensions_for_trust_anchors():
 
 
 def test_probe_pcap_reassembles_segmented_tls_client_and_server_hello(tmp_path: Path):
-    ch = build_tls13_client_hello("segmented.example.com")
+    ch = build_tls13_client_hello("pq-segmented.example.com")
     assert len(ch) > 1440
 
     sh_exts = struct.pack("!HHH", 0x002B, 2, 0x0304) + struct.pack("!HHHH", 0x0033, 4, 0x11EC, 0)

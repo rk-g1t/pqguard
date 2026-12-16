@@ -162,6 +162,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Send TLS trust_anchors (0xCA34) extension to probe Merkle Tree Certificate (PLANTS) readiness.",
     )
     probe_parser.add_argument(
+        "--insecure",
+        action="store_true",
+        help="Disable TLS certificate verification when probing internal or self-signed endpoints.",
+    )
+    probe_parser.add_argument(
+        "--ca-bundle",
+        help="Optional CA bundle PEM file for verifying internal TLS endpoints.",
+    )
+    probe_parser.add_argument(
         "-o",
         "--output",
         help="Write probe output to file instead of stdout.",
@@ -500,16 +509,20 @@ def main(argv: list[str] | None = None) -> int:
                     return 1
 
                 tls_fn = probe_mtc if args.check_mtc else probe_tls
-                probe_results = probe_targets(
-                    probe_list,
-                    timeout=args.timeout,
-                    cert_sig_alg=args.cert_sig_alg,
-                    starttls_mode=args.starttls_mode,
-                    max_workers=args.workers,
-                    tls_probe_fn=tls_fn,
-                    ssh_probe_fn=probe_ssh,
-                    starttls_probe_fn=probe_starttls,
-                )
+                probe_kwargs: dict[str, object] = {
+                    "timeout": args.timeout,
+                    "cert_sig_alg": args.cert_sig_alg,
+                    "starttls_mode": args.starttls_mode,
+                    "max_workers": args.workers,
+                    "tls_probe_fn": tls_fn,
+                    "ssh_probe_fn": probe_ssh,
+                    "starttls_probe_fn": probe_starttls,
+                }
+                if args.insecure:
+                    probe_kwargs["insecure"] = True
+                if args.ca_bundle is not None:
+                    probe_kwargs["ca_bundle"] = args.ca_bundle
+                probe_results = probe_targets(probe_list, **probe_kwargs)
             except (FileNotFoundError, ValueError, OSError) as exc:
                 print(f"Error probing targets: {exc}", file=sys.stderr)
                 return 1
