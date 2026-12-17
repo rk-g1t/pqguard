@@ -11,6 +11,8 @@ def test_license_and_pyproject_metadata():
     assert "Version 2.0" in license_text
 
     pyproject_text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'version = "1.0.0"' in pyproject_text
+    assert '"Development Status :: 5 - Production/Stable"' in pyproject_text
     assert 'license = { file = "LICENSE" }' in pyproject_text
     assert "[project.urls]" in pyproject_text
     assert "https://github.com/rk-g1t/pqguard" in pyproject_text
