@@ -135,7 +135,7 @@ Goal: Resolve protocol, CBOM accuracy, runtime migration, and aggregation defect
   - Fixed `PQG-TLS-006` MTC double-counting in `fleet.py`, fixed `TLSv1.3` regex lookahead and legacy IaC drift suppression in `kms_audit.py`, expanded `action.yml` to cover `fleet`/`pr-comment`/`audit`, and synced `docs/architecture.md` to `v0.9.0`.
 
 ### v1.0.0 (Next): Continuous PQC Governance & Production Readiness
-Goal: Declare SemVer stability with frozen CBOM/SARIF/REST schemas, cross-OS release artifacts, and full enterprise verification ahead of 2027 confidentiality and 2029 authentication regulatory milestones.
+Goal: Declare SemVer stability with frozen CBOM/SARIF/REST schemas, cross-OS release artifacts, multi-language open-source precision verification, and full enterprise readiness ahead of 2027 confidentiality and 2029 authentication regulatory milestones.
 
 ```mermaid
 flowchart LR
@@ -145,4 +145,11 @@ flowchart LR
     fleet --> prbot["Automated PR Bots and Compliance Dashboards"]
 ```
 
-- **Production Stability & Freeze**: Lock public CLI flags, CycloneDX 1.6/1.7 and SARIF v2.1.0 outputs, Dashboard REST API routes, and published container/PyPI distributions.
+- **Track 1 - CLI & Schema Contract Freeze (`cli.py`, `cbom.py`, `sarif.py`, `dashboard.py`)**:
+  - Add root `pqguard --version` / `-V` CLI flag and freeze all 9 subcommands (`scan`, `probe`, `migrate`, `dashboard`, `report`, `explain`, `fleet`, `pr-comment`, `audit`) and their flags.
+  - Add dedicated contract-freeze tests locking CycloneDX 1.6/1.7 CBOM fields, SARIF v2.1.0 outputs, and Dashboard REST API routes (`/api/summary`, `/api/history`, `/api/burndown`, `/api/owners`, `/api/scans`, `/health`).
+- **Track 2 - Multi-Language Open-Source Precision Benchmark Audits (`scanner.py`, `prober.py`)**:
+  - Expand real-world precision audits beyond Python (`paramiko`, `70` files, `11/11` true positives, `0` false positives) to open-source repositories covering the remaining 7 AST/tree-sitter languages: Go, C/C++, Rust, JavaScript/TypeScript, and Java.
+  - Record true-positive vs. false-positive baselines, add compact regression fixtures to `tests/` for any AST or tree-sitter edge cases discovered, and run a live internet smoke probe (`pqguard probe pq.cloudflareresearch.com:443 --check-mtc`) to validate PQC and IETF MTC (`0xCA34`) behavior end-to-end.
+- **Track 3 - Packaging, Scope Docs & Release Promotion (`pyproject.toml`, `README.md`, `release.yml`)**:
+  - Bump version metadata to `1.0.0`, promote `Development Status :: 5 - Production/Stable`, document explicit `v1.0.0` boundaries (`migrate` auto-diffs for Python/C/C++/Rust; `scan` local Docker `.tar`/OCI layout directories), verify cross-OS + Docker CI, and tag `v1.0.0`.
