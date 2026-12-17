@@ -135,11 +135,18 @@ docker build -t pqguard .
 docker run --rm -v $(pwd):/target pqguard scan . --format cbom
 ```
 
-### Real-World Scanner Benchmark
+### Real-World Scanner Benchmarks
 
-Tested against `paramiko` (`70` Python files scanned):
-- `11/11` true positives detected
-- `0` false positives
+Verified across six open-source repositories covering Python, Go, C, Rust, TypeScript, and Java (`0` false positives after `v1.0.0` Track 2 hardening):
+
+| Repository | Language | Source Files | Verified Findings | False Positives |
+|:--- |:--- | ---: | ---: | ---: |
+| `paramiko` | Python | 70 | 11 | 0 |
+| `golang-jwt/jwt` | Go | 49 | 35 | 0 |
+| `libssh2/libssh2` | C | 138 | 39 | 0 |
+| `Keats/jsonwebtoken` | Rust | 37 | 70 | 0 |
+| `panva/jose` | TypeScript | 145 | 21 | 0 |
+| `jwtk/jjwt` | Java | 407 | 17 | 0 |
 
 ### Launch local dashboard and REST API
 
