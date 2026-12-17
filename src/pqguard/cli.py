@@ -3,6 +3,7 @@ import json
 import sys
 from pathlib import Path
 
+from pqguard import __version__
 from pqguard.cbom import build_cbom_report
 from pqguard.dashboard import (
     build_dashboard_summary,
@@ -48,6 +49,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pqguard",
         description="Post-Quantum Cryptography static AST scanner, CBOM generator, and TLS prober.",
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
