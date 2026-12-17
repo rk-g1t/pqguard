@@ -54,6 +54,15 @@ def test_rust_p384_ecdsa_not_misclassified_as_eddsa_when_ed25519_aliased(tmp_pat
     assert by_line[3].algorithm == "ECDSA"
     assert by_line[4].algorithm == "ECDH"
 
+    braced_eddsa = tmp_path / "eddsa_braced.rs"
+    braced_eddsa.write_text(
+        "use ed25519_dalek::{Signature, SigningKey, VerifyingKey};\n"
+        "fn verify(k: VerifyingKey) {}\n",
+        encoding="utf-8",
+    )
+    braced_findings = scan_file(braced_eddsa)
+    assert any(f.line_number == 2 and f.algorithm == "EdDSA" for f in braced_findings)
+
 
 def test_x509_ed25519_and_ed448_certificates_classified_as_eddsa(tmp_path: Path):
     now = datetime.datetime.now(datetime.timezone.utc)
