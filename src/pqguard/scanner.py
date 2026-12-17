@@ -200,8 +200,12 @@ _RUST_SCOPED_PREFIXES: dict[str, str] = {
     "rsa::": "RSA",
     "ecdsa::": "ECDSA",
     "p256::ecdsa": "ECDSA",
+    "p384::ecdsa": "ECDSA",
+    "p521::ecdsa": "ECDSA",
     "k256::ecdsa": "ECDSA",
     "p256::ecdh": "ECDH",
+    "p384::ecdh": "ECDH",
+    "p521::ecdh": "ECDH",
     "k256::ecdh": "ECDH",
     "dsa::": "DSA",
     "md5::": "MD5",
@@ -916,6 +920,15 @@ def _node_text(node: tree_sitter.Node, source_bytes: bytes) -> str:
     return source_bytes[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
 
 
+def _has_ancestor(node: tree_sitter.Node, node_types: set[str]) -> bool:
+    parent = node.parent
+    while parent is not None:
+        if parent.type in node_types:
+            return True
+        parent = parent.parent
+    return False
+
+
 def _match_c_cpp_node(
     node: tree_sitter.Node, source_bytes: bytes, *, include_pqc: bool = False
 ) -> tuple[str, str] | None:
@@ -958,6 +971,8 @@ def _match_c_cpp_node(
         return None
 
     if node.type in {"identifier", "type_identifier"}:
+        if _has_ancestor(node, {"ERROR", "concatenated_string"}):
+            return None
         if text in _C_CPP_SYMBOLS:
             return _C_CPP_SYMBOLS[text], text
         if text.startswith(("OQS_KEM_alg_", "OQS_SIG_alg_")):
@@ -969,22 +984,51 @@ def _match_c_cpp_node(
     return None
 
 
+def _expand_rust_use_items(use_text: str) -> list[str]:
+    if "{" not in use_text or "}" not in use_text:
+        return [use_text]
+    prefix, rest = use_text.split("{", 1)
+    inner = rest.rsplit("}", 1)[0]
+    base = prefix.strip()
+    return [f"{base}{item.strip()}" for item in inner.split(",") if item.strip()]
+
+
 def _collect_rust_vuln_imports(root: tree_sitter.Node, source_bytes: bytes) -> dict[str, str]:
     imported: dict[str, str] = {}
     stack = [root]
     while stack:
         node = stack.pop()
         if node.type == "use_declaration":
-            use_text = _node_text(node, source_bytes).removeprefix("pub").strip().removeprefix("use").strip()
-            for prefix, alg in _RUST_SCOPED_PREFIXES.items():
-                if use_text.startswith(prefix):
-                    for sym in _RUST_AMBIGUOUS_SYMBOLS:
-                        if sym in use_text:
-                            imported[sym] = alg
-                    break
+            use_text = _node_text(node, source_bytes).removeprefix("pub").strip().removeprefix("use").strip().rstrip(";")
+            for item in _expand_rust_use_items(use_text):
+                target_path = item.split(" as ")[0].strip()
+                bound_name = (
+                    item.split(" as ")[1].strip()
+                    if " as " in item
+                    else target_path.split("::")[-1]
+                )
+                if target_path.split("::")[-1] not in _RUST_AMBIGUOUS_SYMBOLS:
+                    continue
+                for prefix, alg in _RUST_SCOPED_PREFIXES.items():
+                    if target_path.startswith(prefix):
+                        imported[bound_name] = alg
+                        break
             continue
         stack.extend(node.children)
     return imported
+
+
+def _match_rust_scoped_segment(text: str) -> str | None:
+    parts = [part.lower() for part in text.split("::")[:-1]]
+    if "ecdsa" in parts:
+        return "ECDSA"
+    if "ecdh" in parts:
+        return "ECDH"
+    if "ed25519" in parts or "ed25519_dalek" in parts or "ed448" in parts:
+        return "EdDSA"
+    if "rsa" in parts:
+        return "RSA"
+    return None
 
 
 def _match_rust_node(
@@ -995,6 +1039,9 @@ def _match_rust_node(
         for prefix, alg in _RUST_SCOPED_PREFIXES.items():
             if text.startswith(prefix):
                 return alg, text
+        scoped_alg = _match_rust_scoped_segment(text)
+        if scoped_alg is not None:
+            return scoped_alg, text
         if include_pqc:
             pqc_alg = _classify_positive_pqc(text)
             if pqc_alg:
@@ -1605,11 +1652,11 @@ def _inspect_x509_cert(
         )
     elif isinstance(pub, ed25519.Ed25519PublicKey):
         findings.append(
-            _make_finding(display_path, line_number, Language.CONFIG, "ECDSA", "x509:Ed25519")
+            _make_finding(display_path, line_number, Language.CONFIG, "EdDSA", "x509:Ed25519")
         )
     elif isinstance(pub, ed448.Ed448PublicKey):
         findings.append(
-            _make_finding(display_path, line_number, Language.CONFIG, "ECDSA", "x509:Ed448")
+            _make_finding(display_path, line_number, Language.CONFIG, "EdDSA", "x509:Ed448")
         )
 
     sig_hash = cert.signature_hash_algorithm
