@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pqguard"
-version = "0.9.0"
+version = "1.0.0"
 description = "Multi-language PQC static AST scanner and TLS fallback prober"
 readme = "README.md"
 license = { file = "LICENSE" }
 authors = [{ name = "rk-g1t", email = "ryankhatib.rk@gmail.com" }]
 requires-python = ">=3.10"
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Intended Audience :: Information Technology",
     "License :: OSI Approved :: Apache Software License",

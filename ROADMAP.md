@@ -1,6 +1,6 @@
 # PQGuard Security and Migration Roadmap
 
-Baseline: `v0.9.0` (`pqguard` CLI, 8-language AST and tree-sitter CBOM/SARIF scanner with `Ed25519`/`Ed448` source rules, positive PQC inventory, X.509/PKCS#12 `certificate` assets, `sshd_config`/`java.security`, and Docker/OCI layer inspection, HNDL risk engine, CycloneDX 1.6 and 1.7 CBOM with true `nistQuantumSecurityLevel`, fail-closed OPA/Rego policy export, concurrent TLS/SSH/STARTTLS and IETF PLANTS `EncryptedExtensions` MTC probing with `--insecure`/`--ca-bundle`, TCP-reassembled TLS/SSH PCAP and Nmap probing with `--fail-on` gates, runnable `crypto_agile` auto-migrator with reversible `--verify` loop, multi-repo fleet aggregation and PR bot, cloud KMS/HSM and IaC TLS drift audits, local dashboard REST API, Apache-2.0 `LICENSE`, expanded `action.yml`, cross-OS + Docker CI, and GitHub/PyPI release automation).
+Baseline: `v1.0.0` (`pqguard` CLI with `--version`, frozen 9-subcommand CLI and CycloneDX 1.6/1.7 + SARIF v2.1.0 + Dashboard REST contracts, 8-language AST and tree-sitter scanner verified across 6 open-source repositories, `Ed25519`/`Ed448` rules, positive PQC inventory, X.509/PKCS#12 `certificate` assets, `sshd_config`/`java.security`, and local Docker/OCI layer inspection, HNDL risk engine, fail-closed OPA/Rego policy export, concurrent TLS/SSH/STARTTLS and IETF PLANTS `EncryptedExtensions` MTC probing with `--insecure`/`--ca-bundle`, TCP-reassembled TLS/SSH PCAP and Nmap probing with `--fail-on` gates, runnable `crypto_agile` auto-migrator with reversible `--verify` loop, multi-repo fleet aggregation and PR bot, cloud KMS/HSM and IaC TLS drift audits, local dashboard REST API, Apache-2.0 `LICENSE`, expanded `action.yml`, cross-OS + Docker CI, and GitHub/PyPI release automation).
 
 Mission: Help engineering teams discover quantum-vulnerable cryptography across code, configs, and live network endpoints, then migrate to NIST post-quantum standards (FIPS 203 ML-KEM, FIPS 204 ML-DSA, FIPS 205 SLH-DSA) without breaking production middleboxes, exceeding wire budgets, or introducing silent classical fallbacks.
 
@@ -17,7 +17,7 @@ flowchart LR
     v06 --> v07["v0.7.0 (Shipped)<br/>Concurrent Probing, Probe Gate, LICENSE, Action, CI/Docker"]
     v07 --> v08["v0.8.0 (Shipped)<br/>Multi-Repo Fleet, PR Bot, KMS/HSM Drift, MTC Probing"]
     v08 --> v09["v0.9.0 (Shipped)<br/>Protocol, CBOM, Crypto-Agile & Governance Stabilization"]
-    v09 --> v10["v1.0.0 (Next)<br/>Cross-OS Freeze, Frozen Schemas and Governance"]
+    v09 --> v10["v1.0.0 (Shipped)<br/>Cross-OS Freeze, Frozen Schemas and Governance"]
 ```
 
 ## 1. Competitor & Ecosystem Takeaways
@@ -134,7 +134,7 @@ Goal: Resolve protocol, CBOM accuracy, runtime migration, and aggregation defect
   - Shipped `pqguard.crypto_agile` (`create_kem`, `create_sig`) and automatic import insertion for `--mode crypto-agile` Python migrations.
   - Fixed `PQG-TLS-006` MTC double-counting in `fleet.py`, fixed `TLSv1.3` regex lookahead and legacy IaC drift suppression in `kms_audit.py`, expanded `action.yml` to cover `fleet`/`pr-comment`/`audit`, and synced `docs/architecture.md` to `v0.9.0`.
 
-### v1.0.0 (Next): Continuous PQC Governance & Production Readiness
+### v1.0.0 (Shipped): Continuous PQC Governance & Production Readiness
 Goal: Declare SemVer stability with frozen CBOM/SARIF/REST schemas, cross-OS release artifacts, multi-language open-source precision verification, and full enterprise readiness ahead of 2027 confidentiality and 2029 authentication regulatory milestones.
 
 ```mermaid
@@ -145,11 +145,11 @@ flowchart LR
     fleet --> prbot["Automated PR Bots and Compliance Dashboards"]
 ```
 
-- **Track 1 - CLI & Schema Contract Freeze (`cli.py`, `cbom.py`, `sarif.py`, `dashboard.py`)**:
-  - Add root `pqguard --version` / `-V` CLI flag and freeze all 9 subcommands (`scan`, `probe`, `migrate`, `dashboard`, `report`, `explain`, `fleet`, `pr-comment`, `audit`) and their flags.
-  - Add dedicated contract-freeze tests locking CycloneDX 1.6/1.7 CBOM fields, SARIF v2.1.0 outputs, and Dashboard REST API routes (`/api/summary`, `/api/history`, `/api/burndown`, `/api/owners`, `/api/scans`, `/health`).
-- **Track 2 - Multi-Language Open-Source Precision Benchmark Audits (`scanner.py`, `prober.py`)**:
-  - Expand real-world precision audits beyond Python (`paramiko`, `70` files, `11/11` true positives, `0` false positives) to open-source repositories covering the remaining 7 AST/tree-sitter languages: Go, C/C++, Rust, JavaScript/TypeScript, and Java.
-  - Record true-positive vs. false-positive baselines, add compact regression fixtures to `tests/` for any AST or tree-sitter edge cases discovered, and run a live internet smoke probe (`pqguard probe pq.cloudflareresearch.com:443 --check-mtc`) to validate PQC and IETF MTC (`0xCA34`) behavior end-to-end.
-- **Track 3 - Packaging, Scope Docs & Release Promotion (`pyproject.toml`, `README.md`, `release.yml`)**:
-  - Bump version metadata to `1.0.0`, promote `Development Status :: 5 - Production/Stable`, document explicit `v1.0.0` boundaries (`migrate` auto-diffs for Python/C/C++/Rust; `scan` local Docker `.tar`/OCI layout directories), verify cross-OS + Docker CI, and tag `v1.0.0`.
+- **Track 1 (Shipped) - CLI & Schema Contract Freeze (`cli.py`, `cbom.py`, `sarif.py`, `dashboard.py`)**:
+  - Added root `pqguard --version` / `-V` CLI flag and froze all 9 subcommands (`scan`, `probe`, `migrate`, `dashboard`, `report`, `explain`, `fleet`, `pr-comment`, `audit`) and their flags.
+  - Added dedicated contract-freeze tests (`test_v100_contract_freeze.py`) locking CycloneDX 1.6/1.7 CBOM fields, SARIF v2.1.0 outputs, and Dashboard REST API routes (`/api/summary`, `/api/history`, `/api/burndown`, `/api/owners`, `/api/scans`, `/health`).
+- **Track 2 (Shipped) - Multi-Language Open-Source Precision Benchmark Audits (`scanner.py`, `prober.py`)**:
+  - Verified precision across 6 open-source repositories covering Python (`paramiko`, 70 files / 11 findings), Go (`golang-jwt/jwt`, 49 files / 35 findings), C (`libssh2/libssh2`, 138 files / 39 findings), Rust (`Keats/jsonwebtoken`, 37 files / 70 findings), TypeScript (`panva/jose`, 145 files / 21 findings), and Java (`jwtk/jjwt`, 407 files / 17 findings) with `0` false positives.
+  - Fixed C `ERROR`/`concatenated_string` recovery false positives, Rust scoped `p384::ecdsa` and braced `use_list` imports, and X.509 `Ed25519`/`Ed448` `EdDSA` classification, plus validated live `pq.cloudflareresearch.com:443` / `github.com:443` probing.
+- **Track 3 (Shipped) - Packaging, Scope Docs & Release Promotion (`pyproject.toml`, `README.md`, `release.yml`)**:
+  - Bumped version metadata to `1.0.0`, promoted `Development Status :: 5 - Production/Stable`, documented `v1.0.0` boundaries (`migrate` auto-diffs for Python/C/C++/Rust; `scan` local Docker `.tar`/OCI layout directories) in `README.md`, verified cross-OS + Docker CI, and tagged `v1.0.0`.

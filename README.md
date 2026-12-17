@@ -10,7 +10,7 @@ PQGuard inventories quantum-vulnerable primitives across source repositories, ve
 
 ## Architecture
 
-See [docs/architecture.md](docs/architecture.md) for file-by-file internals and [ROADMAP.md](ROADMAP.md) for the release roadmap (`v0.9.0` pre-release shipped, `v1.0.0` next).
+See [docs/architecture.md](docs/architecture.md) for file-by-file internals and [ROADMAP.md](ROADMAP.md) for the release roadmap (`v1.0.0` shipped).
 
 ```mermaid
 flowchart LR
@@ -91,7 +91,7 @@ pqguard audit . --inventory kms-inventory.json --host api.example.com:443 --fail
 ### GitHub Action (`action.yml`)
 
 ```yaml
-- uses: rk-g1t/pqguard@v0.9.0
+- uses: rk-g1t/pqguard@v1.0.0
   with:
     command: scan
     path: .
@@ -147,6 +147,11 @@ Verified across six open-source repositories covering Python, Go, C, Rust, TypeS
 | `Keats/jsonwebtoken` | Rust | 37 | 70 | 0 |
 | `panva/jose` | TypeScript | 145 | 21 | 0 |
 | `jwtk/jjwt` | Java | 407 | 17 | 0 |
+
+### Scope Boundaries (`v1.0.0`)
+
+- **Code scanning (`pqguard scan`):** Covers Python, C, C++, Rust, Go, JavaScript, TypeScript, and Java source files, X.509/PKCS#12 certificates, `sshd_config`/`java.security`, dependency manifests, IaC TLS configs, and local Docker `.tar` or OCI layout directories. Remote container registry pulls (`docker://...`) are not included in `v1.0.0`.
+- **Automated code migration (`pqguard migrate`):** Generates and applies `direct` or `crypto-agile` diffs for Python, C, C++, and Rust. Go, JavaScript, TypeScript, and Java findings are scanned and reported for manual remediation.
 
 ### Launch local dashboard and REST API
 
