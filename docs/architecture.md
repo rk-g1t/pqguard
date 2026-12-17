@@ -119,7 +119,7 @@ sequenceDiagram
 
 | File | Primary Responsibility | Key Public Symbols |
 |:--- |:--- |:--- |
-| `__init__.py` | Package version string (`0.9.0`). | `__version__` |
+| `__init__.py` | Package version string (`1.0.0`). | `__version__` |
 | `models.py` | Shared enums and dataclasses connecting all modules. | `CryptoFinding`, `CBOMReport`, `TLSProbeResult`, `CertChainBudget`, `MigrationPlan`, `DashboardSummary`, `FleetReport`, `KMSAuditReport` |
 | `rules.py` | Algorithm risk weights, NIST quantum security levels, and HNDL multipliers. | `ALGORITHM_RULES`, `NIST_QUANTUM_SECURITY_LEVELS`, `EXPOSURE_MULTIPLIERS`, `PRIMITIVE_HNDL_MULTIPLIERS` |
 | `policy.py` | Suppression rules, baseline diffing, CI gates, rule docs, and OPA/Rego. | `load_ignore_rules`, `filter_baseline_findings`, `meets_fail_threshold`, `format_rule_explanation`, `generate_opa_rego_policy`, `evaluate_cbom_fail_closed` |
