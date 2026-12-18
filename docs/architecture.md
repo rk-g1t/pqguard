@@ -138,7 +138,7 @@ sequenceDiagram
 
 | Test File | Lines | Coverage Scope |
 |:--- |:--- |:--- |
-| `test_scanner.py` | 270 | Python, C++, Rust fixtures, CycloneDX 1.6 validation, false-positive hardening |
+| `test_scanner.py` | 274 | Python, C++, Rust fixtures, CycloneDX 1.6 validation, false-positive hardening |
 | `test_policy_precision.py` | 207 | `.pqcignore`, `--baseline`, `--fail-on`, `UNRESOLVED_CRYPTO`, manifests, `explain`, version sync |
 | `test_hndl_scoring.py` | 180 | Exposure tiers, data lifetime scaling, repeat decay, CycloneDX metadata |
 | `test_language_expansion.py` | 126 | Go, JavaScript/TypeScript, and Java `KEM`/`KDF`/BouncyCastle 1.86+ scanning |
@@ -148,3 +148,18 @@ sequenceDiagram
 | `test_phase2b_pcap_nmap_cdx_rego.py` | 298 | `.pcap`/`.pcapng` inspection, `--nmap` XML import, CycloneDX 1.7, fail-closed Rego |
 | `test_migrator.py` | 324 | Dry-run vs `--apply`, unified diffs, envelope classification (`KEY_REWRAP_ELIGIBLE` vs `FULL_REENCRYPT_REQUIRED`) |
 | `test_dashboard.py` | 250 | Dashboard summary aggregation, HTML escaping, HTTP routes (`/`, `/api/summary`, `/health`) |
+| `test_v050_crypto_agile_verify.py` | 128 | Crypto-agile `UNKNOWN` abstention, OpenSSL 3.5+ wrapper diffs, secret redaction, `--verify` rollback |
+| `test_v050_dashboard_api.py` | 174 | REST routes (`/api/history`, `/api/burndown`, `/api/owners`, `/api/scans`), owner and service tags |
+| `test_v060_artifact_scanning.py` | 251 | X.509 `.pem`/`.crt`/`.der`/`.p12` certs, `sshd_config`, `java.security`, Docker/OCI layers |
+| `test_v060_sarif_and_prober_parity.py` | 319 | `scan --format sarif`, live `get_verified_chain()` sizing, SSH KEX parsing in `probe_pcap` |
+| `test_v070_concurrent_probing.py` | 196 | Concurrent `probe_targets`, `--targets-file`, `probe --fail-on`, JSON/CSV/HTML probe exports |
+| `test_v070_distribution_ci.py` | 69 | Apache-2.0 `LICENSE`, `pyproject.toml` metadata, `action.yml`, cross-OS/Docker CI, PyPI workflow |
+| `test_v080_fleet_and_pr_bot.py` | 187 | Multi-repo `aggregate_fleet`, `pr-comment` baseline delta rendering, `gh` CLI integration |
+| `test_v080_kms_audit.py` | 176 | Cloud KMS/HSM inventory checks, firmware roots, live-vs-IaC TLS drift detection |
+| `test_v080_mtc_probing.py` | 94 | IETF `PLANTS` `trust_anchors` (`0xCA34`) ClientHello extension, `probe_mtc`, `PQG-TLS-006` |
+| `test_v090_cbom_and_ed25519.py` | 122 | `Ed25519`/`Ed448` source rules, positive PQC CBOM inventory, `nistQuantumSecurityLevel`, cert assets |
+| `test_v090_prober_hardening.py` | 347 | OpenSSL < 3.5 raw PQC probing, `--insecure`/`--ca-bundle`, TLS 1.3 `EncryptedExtensions`, TCP PCAP |
+| `test_v090_stabilization_track3.py` | 108 | Runnable `crypto_agile` apply loop, MTC SARIF dedup, KMS legacy IaC drift, `action.yml`/docs sync |
+| `test_v100_contract_freeze.py` | 244 | `pqguard --version`/`-V`, frozen 9 subcommands/flags, CDX 1.6/1.7, SARIF v2.1.0, Dashboard REST routes |
+| `test_v100_multilang_benchmarks.py` | 91 | C concatenated-string recovery, Rust `p384::ecdsa`/braced imports, X.509 `Ed25519`/`Ed448` regressions |
+| `test_v100_release_docs.py` | 60 | `CHANGELOG.md`, `SECURITY.md`, `docs/architecture.md` test coverage, `README.md` release badges |
