@@ -1,5 +1,9 @@
 # PQGuard
 
+[![CI](https://github.com/rk-g1t/pqguard/actions/workflows/ci.yml/badge.svg)](https://github.com/rk-g1t/pqguard/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/rk-g1t/pqguard)](https://github.com/rk-g1t/pqguard/releases)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+
 Post-quantum cryptography readiness scanner, TLS 1.3 fallback prober, automated diff migrator, and local reporting dashboard.
 
 ## Problem
