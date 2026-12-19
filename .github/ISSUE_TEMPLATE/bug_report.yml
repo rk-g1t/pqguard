@@ -1,0 +1,40 @@
+name: Bug Report
+description: Report a scanner false positive, probe error, or crash.
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: PQGuard and Python Version
+      placeholder: "pqguard 1.0.0, Python 3.12"
+    validations:
+      required: true
+  - type: dropdown
+    id: command
+    attributes:
+      label: Affected Subcommand
+      options:
+        - scan
+        - probe
+        - migrate
+        - dashboard
+        - report
+        - explain
+        - fleet
+        - pr-comment
+        - audit
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Provide the command and a minimal snippet or target configuration.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. Actual Output
+    validations:
+      required: true

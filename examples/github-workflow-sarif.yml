@@ -1,0 +1,32 @@
+name: PQGuard Security Scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  pqguard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run PQGuard scan
+        uses: rk-g1t/pqguard@v1.0.0
+        with:
+          command: scan
+          path: .
+          format: sarif
+          fail-on: high
+          output: pqguard-results.sarif
+
+      - name: Upload SARIF to GitHub Code Scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: pqguard-results.sarif
