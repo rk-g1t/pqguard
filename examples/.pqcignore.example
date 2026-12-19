@@ -1,0 +1,12 @@
+# Example .pqcignore rules for PQGuard static scans.
+# Copy to the root of your repository as .pqcignore.
+
+# Ignore vendored or generated directories
+vendor/**
+third_party/**
+
+# Suppress a specific algorithm inside one file
+legacy/checksums.py:MD5
+
+# Suppress a reviewed finding on a specific line number
+src/compat/tokens.py:42

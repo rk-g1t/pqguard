@@ -1,0 +1,17 @@
+{
+  "repos": [
+    {
+      "name": "auth-service",
+      "owner": "identity-team",
+      "service": "auth",
+      "cbom": "./reports/auth-service.cbom.json"
+    },
+    {
+      "name": "edge-gateway",
+      "owner": "platform-team",
+      "service": "edge",
+      "sarif": "./reports/edge-gateway.scan.sarif",
+      "probe_sarif": "./reports/edge-gateway.probe.sarif"
+    }
+  ]
+}

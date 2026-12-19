@@ -163,3 +163,4 @@ sequenceDiagram
 | `test_v100_contract_freeze.py` | 244 | `pqguard --version`/`-V`, frozen 9 subcommands/flags, CDX 1.6/1.7, SARIF v2.1.0, Dashboard REST routes |
 | `test_v100_multilang_benchmarks.py` | 91 | C concatenated-string recovery, Rust `p384::ecdsa`/braced imports, X.509 `Ed25519`/`Ed448` regressions |
 | `test_v100_release_docs.py` | 60 | `CHANGELOG.md`, `SECURITY.md`, `docs/architecture.md` test coverage, `README.md` release badges |
+| `test_community_and_examples.py` | 74 | `CONTRIBUTING.md`, `.github/` templates, Dependabot config, and validated `examples/` starter files |

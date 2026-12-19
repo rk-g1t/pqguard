@@ -1,0 +1,20 @@
+{
+  "aws_kms": [
+    {"KeyId": "arn:aws:kms:us-east-1:111122223333:key/example-rsa", "KeySpec": "RSA_2048"},
+    {"KeyId": "arn:aws:kms:us-east-1:111122223333:key/example-mldsa", "KeySpec": "ML_DSA_65"}
+  ],
+  "gcp_kms": [
+    {"name": "projects/example/locations/global/keyRings/app/cryptoKeys/signing-ec", "algorithm": "EC_SIGN_P256_SHA256"},
+    {"name": "projects/example/locations/global/keyRings/app/cryptoKeys/signing-pq", "algorithm": "PQ_SIGN_SLH_DSA_SHA2_128S"}
+  ],
+  "azure_keyvault": [
+    {"kid": "https://example-vault.vault.azure.net/keys/legacy-ec", "kty": "EC-HSM"}
+  ],
+  "hashicorp_vault": [
+    {"name": "transit-signing-key", "type": "ed25519"}
+  ],
+  "pkcs11": [
+    {"slot": 0, "mechanism": "CKM_ECDSA"},
+    {"slot": 0, "mechanism": "CKM_ML_DSA"}
+  ]
+}

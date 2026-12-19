@@ -1,0 +1,23 @@
+name: Feature Request
+description: Propose a new scanner rule, protocol probe, or export format.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: Describe the PQC discovery, probing, or migration gap this solves.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design
+      description: Outline CLI flags, input/output formats, or language APIs to support.
+    validations:
+      required: true
+  - type: textarea
+    id: examples
+    attributes:
+      label: Sample Inputs or References
+      description: Link relevant specs, RFCs, or library documentation.
