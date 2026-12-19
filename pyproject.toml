@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Security :: Cryptography",
 ]
 dependencies = [
-    "cryptography>=42.0",
+    "cryptography>=51.0.1",
     "cyclonedx-python-lib>=11.0",
     "tree-sitter>=0.25",
     "tree-sitter-c>=0.24",
