@@ -41,14 +41,18 @@ def test_cross_os_docker_ci_and_pypi_release_workflows():
 
     for os_name in ("ubuntu-latest", "windows-latest", "macos-latest"):
         assert os_name in ci_text
-    for py_ver in ('"3.11"', '"3.12"', '"3.13"'):
+    for py_ver in ('"3.10"', '"3.11"', '"3.12"', '"3.13"'):
         assert py_ver in ci_text
     for smoke_flag in (
+        "pqguard --version",
         "pqguard explain RSA",
         "--cdx-version 1.7",
         "--format rego",
         "--format sarif",
         "--mode crypto-agile",
+        "pqguard fleet ",
+        "pqguard pr-comment ",
+        "pqguard audit ",
         "docker build",
     ):
         assert smoke_flag in ci_text
