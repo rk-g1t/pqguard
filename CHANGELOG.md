@@ -2,6 +2,17 @@
 
 All notable changes to PQGuard are documented in this file.
 
+## [Unreleased]
+
+### Added
+- `SECURITY.md`, `CONTRIBUTING.md`, GitHub issue and PR templates, `.github/dependabot.yml`, and README status badges.
+- Starter configuration files under `examples/` (`.pqcignore.example`, `fleet.json`, `github-workflow-sarif.yml`, `kms-inventory.json`) and test coverage table in `docs/architecture.md`.
+- Python 3.10 job in `.github/workflows/ci.yml` and expanded CLI smoke checks covering `--version`, `fleet`, `pr-comment`, and `audit`.
+
+### Changed
+- Updated minimum dependency versions in `pyproject.toml`: `cryptography>=51.0.1`, `tree-sitter-c>=0.24.2`, `tree-sitter-java>=0.23.5`, `tree-sitter-typescript>=0.23.2`, and build-system `setuptools>=84.2.1`.
+- Bumped GitHub Actions to `actions/checkout@v7`, `actions/setup-python@v7`, and `actions/upload-artifact@v7`.
+
 ## [1.0.0] - 2026-12-16
 
 ### Added
