@@ -24,7 +24,7 @@ classifiers = [
 ]
 dependencies = [
     "cryptography>=51.0.1",
-    "cyclonedx-python-lib>=11.0",
+    "cyclonedx-python-lib>=11.14.0",
     "tree-sitter>=0.25",
     "tree-sitter-c>=0.24.2",
     "tree-sitter-cpp>=0.23",
@@ -38,7 +38,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
-    "cyclonedx-python-lib[json-validation]>=11.0",
+    "cyclonedx-python-lib[json-validation]>=11.14.0",
 ]
 
 [project.urls]
